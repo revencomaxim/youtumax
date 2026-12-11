@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { aiFetch } from '../utils/aiClientUtils';
-import { Copy, Check, Search, ArrowUpRight, Loader2, Flame } from 'lucide-react';
+import { Copy, Check, Search, ArrowUpRight, Loader2, Flame, Sparkles } from 'lucide-react';
 import { ScriptBlueprint, StyleDNA } from '../types/script';
 import { countSpokenWords, estimateDurationSeconds } from '../utils/scriptUtils';
 import { compareBangersByFollowerGrowth, getFollowersGained, isBangerScript } from '../utils/vaultUtils';
@@ -14,6 +14,7 @@ interface ReferenceVaultViewProps {
   onAddStyleProfile: (profile: StyleDNA) => void;
   onCloneToStudio: (script: ScriptBlueprint) => void;
   onBrainstormFromReference: (script: ScriptBlueprint) => void;
+  onBuildInStudio?: (script: ScriptBlueprint) => void;
   ultraEcoMode?: boolean;
   examplePackLoaded?: boolean;
   onLoadExamplePack?: () => void;
@@ -27,6 +28,7 @@ export const ReferenceVaultView: React.FC<ReferenceVaultViewProps> = ({
   onAddStyleProfile,
   onCloneToStudio,
   onBrainstormFromReference,
+  onBuildInStudio,
   ultraEcoMode = true,
   examplePackLoaded = false,
   onLoadExamplePack,
@@ -638,17 +640,28 @@ export const ReferenceVaultView: React.FC<ReferenceVaultViewProps> = ({
                   </div>
 
                   <div className="flex flex-wrap sm:flex-col items-stretch gap-2 shrink-0">
+                    {onBuildInStudio && (
+                      <button
+                        type="button"
+                        data-testid={`blueprint-build-studio-btn-${selectedScript.id}`}
+                        onClick={() => onBuildInStudio(selectedScript)}
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 py-2 text-sm font-semibold text-[#0B0D10] bg-[#F59E0B] hover:bg-amber-400 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                        <span>Build in Studio</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onCloneToStudio(selectedScript)}
-                      className="px-4 py-2 text-sm font-semibold text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                      className="min-h-[38px] px-4 py-2 text-sm font-semibold text-[#F8FAFC] bg-[#111419] border border-white/[0.12] hover:border-amber-500/50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                     >
                       Clone into Studio
                     </button>
                     <button
                       type="button"
                       onClick={() => onBrainstormFromReference(selectedScript)}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-[#E2EBEE] bg-[#111B21] border border-[#24353F] hover:border-[#2BB3C0] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 py-2 text-sm font-medium text-[#A1A1AA] hover:text-[#F8FAFC] bg-[#111419] border border-white/[0.08] hover:border-white/[0.2] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                     >
                       Brainstorm Spin-Off
                       <ArrowUpRight className="w-3.5 h-3.5" />

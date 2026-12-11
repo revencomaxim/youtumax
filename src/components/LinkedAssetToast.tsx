@@ -40,7 +40,7 @@ export const LinkedAssetToast: React.FC<LinkedAssetToastProps> = ({
       role="status"
       aria-live="polite"
       data-testid="linked-asset-toast"
-      className="fixed bottom-6 sm:bottom-11 left-1/2 -translate-x-1/2 z-[120] flex items-center gap-2.5 px-3.5 py-2 rounded-[10px] bg-[#13181E]/95 border border-[#1D4D57] shadow-[0_12px_32px_rgba(0,0,0,0.55)] backdrop-blur-md text-[12px] text-[#F3F5F7] max-w-[92vw]"
+      className="fixed bottom-[calc(80px+env(safe-area-inset-bottom))] md:bottom-6 left-1/2 -translate-x-1/2 z-[120] flex items-center gap-2.5 px-3.5 py-2 rounded-[10px] bg-[#111419]/95 border border-white/[0.12] shadow-[0_12px_32px_rgba(0,0,0,0.65)] backdrop-blur-md text-[12px] text-[#F8FAFC] max-w-[92vw]"
     >
       <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-[#123138] text-[#E89D3C] shrink-0">
         <Link2 className="w-3 h-3" />

@@ -88,6 +88,7 @@ interface ReelsResearchFeedViewProps {
   onSendReelToVideoAnalyzer?: (payload: ReelWorkspaceTransferPayload) => void;
   onSendReelToBoardAgent?: (payload: ReelWorkspaceTransferPayload) => void;
   onAddReelToBoard?: (reel: GlobalReelItem) => Promise<void> | void;
+  onAdaptInStudio?: (reel: GlobalReelItem) => void;
 }
 
 function formatCooldownLabel(remainingMs: number): string {
@@ -192,6 +193,7 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
   onSendReelToVideoAnalyzer,
   onSendReelToBoardAgent,
   onAddReelToBoard,
+  onAdaptInStudio,
 }) => {
   const [activeTab, setActiveTab] = useState<ReelsFeedTabOption>(
     initialMode === 'vault' ? 'vault' : initialMode === 'tracked' ? 'tracked' : 'all'
@@ -2405,7 +2407,7 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
                     onChange={(e) => setUniversalQuery(e.target.value)}
                     placeholder="Search any topic, brand, @creator, #hashtag, or audio link..."
                     aria-label="Universal Search across topics, creators, hashtags, or audio"
-                    className="w-full min-w-0 rounded-[8px] border border-[#222B35] bg-[#13181E] pl-9 pr-8 py-2 text-[13px] text-[#F3F5F7] placeholder:text-[#8D99A6] focus:border-[#E89D3C] focus:outline-none"
+                    className="w-full min-w-0 rounded-[8px] border border-[#222B35] bg-[#13181E] pl-9 pr-8 py-2 text-base sm:text-[13px] text-[#F3F5F7] placeholder:text-[#8D99A6] focus:border-[#E89D3C] focus:outline-none"
                   />
                   {universalQuery && (
                     <button
@@ -3280,6 +3282,48 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
                               {formatOutlierMultiplier(reel.outlier_score)}
                             </span>
                           </div>
+                        </div>
+
+                        {/* 1-Click Connective Tissue: Save to Vault + Adapt/Build in Studio */}
+                        <div className="pt-2 border-t border-white/[0.06] grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            data-testid={`reel-save-vault-btn-${reel.shortcode}`}
+                            onClick={(e) => void handleQuickVaultToggle(e, reel)}
+                            className={`inline-flex items-center justify-center gap-1 min-h-[38px] px-2 rounded-lg border text-[11px] font-medium whitespace-nowrap truncate transition-colors cursor-pointer ${
+                              reel.vault_saved
+                                ? 'bg-amber-500/12 border-amber-500/45 text-amber-300'
+                                : 'bg-[#0B0D10] border-white/[0.08] text-[#D4D4D8] hover:border-amber-500/40 hover:text-[#F8FAFC]'
+                            }`}
+                          >
+                            {reel.vault_saved ? (
+                              <BookmarkCheck className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <Bookmark className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span className="truncate">
+                              {reel.vault_saved ? 'Saved' : 'Save to Vault'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            data-testid={`reel-adapt-studio-btn-${reel.shortcode}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (onAdaptInStudio) {
+                                onAdaptInStudio(reel);
+                              } else {
+                                void handleQuickAddToBoard(e, reel);
+                              }
+                            }}
+                            className="inline-flex items-center justify-center gap-1 min-h-[38px] px-2 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[#0B0D10] text-[11px] font-semibold whitespace-nowrap truncate transition-colors cursor-pointer"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">
+                              {activeTab === 'vault' ? 'Build in Studio' : 'Adapt in Studio'}
+                            </span>
+                          </button>
                         </div>
                       </div>
                     </motion.article>

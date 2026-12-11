@@ -201,6 +201,7 @@ interface CopilotMessage {
 interface AiBoardCopilotDrawerProps {
   isOpen: boolean;
   onOpen?: () => void;
+  hideFloatingTrigger?: boolean;
   activeBrand: BrandProfile;
   creatorProfile?: CreatorProfile | null;
   creatorMemory?: CreatorMemoryStore | null;
@@ -277,6 +278,7 @@ const FOCUS_OPTIONS: Array<{ id: ChatFocusPreset; label: string }> = [
 export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
   isOpen,
   onOpen,
+  hideFloatingTrigger = false,
   activeBrand,
   creatorProfile = null,
   creatorMemory = null,
@@ -1663,9 +1665,9 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
 
   return (
     <>
-      {/* Closed-state Edge / Bottom Swipe-to-Open Handle */}
+      {/* Closed-state Edge / Bottom Swipe-to-Open Handle (suppressed when controlled by WorkspaceShell) */}
       <AnimatePresence initial={false}>
-        {!isOpen && onOpen && (
+        {!isOpen && onOpen && !hideFloatingTrigger && (
           isDesktopViewport ? (
             <motion.button
               key="ai-agent-closed-desktop-handle"
@@ -1759,8 +1761,8 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
               }
               className={
                 isDesktopViewport
-                  ? `fixed inset-y-0 right-0 ${LAYER_CLASS.SIDE_DRAWER} w-full max-w-[440px] h-[100dvh] pt-[env(safe-area-inset-top,0px)] px-safe border-l border-[#222B35] bg-[#13181E]/92 backdrop-blur-md text-[#F3F4F6] flex flex-col shadow-[0_0_50px_rgba(0,0,0,0.65)] overflow-x-hidden`
-                  : `fixed inset-x-0 bottom-0 ${LAYER_CLASS.SIDE_DRAWER} w-full h-[86dvh] rounded-t-2xl border-t border-[#222B35] bg-[#13181E]/95 backdrop-blur-md text-[#F3F4F6] flex flex-col shadow-[0_-12px_48px_rgba(0,0,0,0.7)] overflow-x-hidden pb-[env(safe-area-inset-bottom,0px)]`
+                  ? `fixed inset-y-0 right-0 ${LAYER_CLASS.SIDE_DRAWER} w-full max-w-[440px] h-[100dvh] pt-[env(safe-area-inset-top,0px)] px-safe border-l border-white/[0.08] bg-[#111419]/95 backdrop-blur-md text-[#F3F4F6] flex flex-col shadow-[0_0_50px_rgba(0,0,0,0.65)] overflow-x-hidden`
+                  : `fixed inset-x-0 bottom-0 ${LAYER_CLASS.SIDE_DRAWER} w-full h-[92dvh] rounded-t-2xl border-t border-white/[0.08] bg-[#111419]/98 backdrop-blur-md text-[#F3F4F6] flex flex-col shadow-[0_-12px_48px_rgba(0,0,0,0.75)] overflow-x-hidden pb-[max(12px,env(safe-area-inset-bottom))]`
               }
             >
               {/* Desktop Inner-Left Vertical Swipe Grab-Pill */}

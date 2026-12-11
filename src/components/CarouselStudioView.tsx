@@ -98,6 +98,7 @@ interface CarouselStudioViewProps {
   carouselFavorites?: CarouselFavorites;
   onToggleCarouselFavorite?: (kind: CarouselFavoriteKind, id: string) => void;
   creatorProfile?: CreatorProfile | null;
+  onAddToPipeline?: (deck: CarouselDeck) => void;
 }
 
 interface UploadedRefImage {
@@ -136,6 +137,7 @@ export const CarouselStudioView: React.FC<CarouselStudioViewProps> = ({
   carouselFavorites,
   onToggleCarouselFavorite,
   creatorProfile = null,
+  onAddToPipeline,
 }) => {
   const [internalWorkspaceMode, setInternalWorkspaceMode] = useState<'photo-designer' | 'script-planner'>(
     'photo-designer'
@@ -950,6 +952,18 @@ export const CarouselStudioView: React.FC<CarouselStudioViewProps> = ({
                 <span className="hidden sm:inline">
                   {activeDeck.isFavorite ? 'Favorited' : 'Favorite'}
                 </span>
+              </button>
+            )}
+
+            {activeDeck && onAddToPipeline && (
+              <button
+                type="button"
+                data-testid="carousel-add-to-pipeline-btn"
+                onClick={() => onAddToPipeline(activeDeck)}
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1 text-[11px] font-semibold text-[#0B0D10] bg-[#F59E0B] hover:bg-amber-400 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Clapperboard className="w-3.5 h-3.5 shrink-0" />
+                <span>Add to Pipeline</span>
               </button>
             )}
 
@@ -1803,6 +1817,17 @@ export const CarouselStudioView: React.FC<CarouselStudioViewProps> = ({
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {onAddToPipeline && (
+                    <button
+                      type="button"
+                      data-testid="carousel-planner-add-to-pipeline-btn"
+                      onClick={() => onAddToPipeline(activeDeck)}
+                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#0B0D10] bg-[#F59E0B] hover:bg-amber-400 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Clapperboard className="w-3.5 h-3.5 shrink-0" />
+                      <span>Add to Pipeline</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     data-testid="carousel-director-polish-btn"

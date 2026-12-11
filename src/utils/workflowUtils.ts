@@ -21,7 +21,7 @@ export interface ProductionStageMeta {
 
 export const PRODUCTION_STAGES: readonly ProductionStageMeta[] = [
   { id: 'idea', label: 'Idea', shortLabel: 'Idea', hint: 'Rough concept or outline' },
-  { id: 'scripted', label: 'Scripted', shortLabel: 'Scripted', hint: 'Ready to batch-film' },
+  { id: 'scripted', label: 'Ready to Film', shortLabel: 'Ready to Film', hint: 'Ready to batch-film' },
   { id: 'shot', label: 'Shot', shortLabel: 'Shot', hint: 'Footage captured — edit next' },
   { id: 'edited', label: 'Edited', shortLabel: 'Edited', hint: 'Graded in Resolve — ready to post' },
   { id: 'posted', label: 'Posted', shortLabel: 'Posted', hint: 'Published live' },

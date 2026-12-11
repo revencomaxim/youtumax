@@ -163,9 +163,10 @@ export const QuickNoteCaptureModal: React.FC<QuickNoteCaptureModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="quick-note-modal-title"
-        className="w-full sm:max-w-lg bg-[#0D1418] border border-[#24353F] rounded-t-2xl sm:rounded-xl p-5 sm:p-6 pb-safe space-y-4"
+        className="w-full sm:max-w-lg max-h-[92dvh] overflow-y-auto bg-[#111419] border border-white/[0.08] rounded-t-2xl sm:rounded-xl p-5 sm:p-6 pb-[max(20px,env(safe-area-inset-bottom))] sm:pb-6 space-y-4 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="w-10 h-1 rounded-full bg-white/20 mx-auto -mt-1 mb-1 sm:hidden" aria-hidden="true" />
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2
@@ -352,7 +353,7 @@ export const QuickNoteCaptureModal: React.FC<QuickNoteCaptureModalProps> = ({
               aria-label="Custom reminder date and time"
               value={customDateTime}
               onChange={(e) => setCustomDateTime(e.target.value)}
-              className="w-full min-h-[42px] px-3 py-2 text-sm font-mono text-[#F1F5F6] bg-[#090F13] border border-[#24353F] rounded-md focus:outline-none focus:border-[#2BB3C0]"
+              className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm font-mono text-[#F1F5F6] bg-[#0B0D10] border border-white/[0.1] rounded-md focus:outline-none focus:border-amber-500/70"
             />
           )}
         </div>

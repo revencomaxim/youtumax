@@ -116,6 +116,7 @@ interface IdeaNotesViewProps {
   onDeleteNote: (noteId: string) => void;
   onSendToBrainstorm: (note: IdeaNote) => void;
   onSendToCarousel: (note: IdeaNote) => void;
+  onBuildInStudio?: (note: IdeaNote) => void;
   onAttachNoteToCalendar?: (
     note: IdeaNote,
     dateKey: string,
@@ -161,6 +162,7 @@ export const IdeaNotesView: React.FC<IdeaNotesViewProps> = ({
   onDeleteNote,
   onSendToBrainstorm,
   onSendToCarousel,
+  onBuildInStudio,
   onAttachNoteToCalendar,
   onOpenCalendarDate,
 }) => {
@@ -1413,11 +1415,22 @@ export const IdeaNotesView: React.FC<IdeaNotesViewProps> = ({
                     {/* Action Footer */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#1A2830]">
                       <div className="flex flex-wrap items-center gap-2">
+                        {onBuildInStudio && (
+                          <button
+                            type="button"
+                            data-testid={`note-build-studio-${note.id}`}
+                            onClick={() => onBuildInStudio(note)}
+                            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#0B0D10] bg-[#F59E0B] hover:bg-amber-400 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                            <span>Build in Studio</span>
+                          </button>
+                        )}
                         {!isDone && (
                           <button
                             type="button"
                             onClick={() => onSendToBrainstorm(note)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] bg-[#111419] border border-white/[0.12] hover:border-amber-500/50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                           >
                             <span>Send to Brainstorm</span>
                             <ArrowRight className="w-3.5 h-3.5" />

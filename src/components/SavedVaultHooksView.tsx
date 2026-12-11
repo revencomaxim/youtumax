@@ -33,8 +33,12 @@ import type { AiBoard } from '../types/aiBoard';
 import type { CreatorMemoryStore } from '../utils/creatorMemoryUtils';
 import type { LibrarySubTab } from '../utils/mobileNavUtils';
 
+export type VaultTabId = 'reels' | 'hooks' | 'blueprints' | 'dm-inbox' | 'pipeline' | 'docs';
+
 interface SavedVaultHooksViewProps {
   initialTab?: LibrarySubTab;
+  controlledTab?: VaultTabId;
+  hideInternalTabs?: boolean;
   user: User | null;
   accessToken: string | null;
   isSigningIn: boolean;
@@ -69,6 +73,8 @@ interface SavedVaultHooksViewProps {
   onSendReelToVideoAnalyzer: (payload: ReelWorkspaceTransferPayload) => void;
   onSendReelToBoardAgent: (payload: ReelWorkspaceTransferPayload) => void;
   onAddReelToBoard: (reel: GlobalReelItem) => Promise<void> | void;
+  onAdaptReelInStudio?: (reel: GlobalReelItem) => void;
+  onBuildBlueprintInStudio?: (script: ScriptBlueprint) => void;
   onSendHookToBoard: (payload: {
     title: string;
     content: string;
@@ -117,8 +123,6 @@ interface SavedVaultHooksViewProps {
   docSyncErrorMap: Record<string, string>;
 }
 
-type VaultTabId = 'reels' | 'hooks' | 'blueprints' | 'dm-inbox' | 'pipeline' | 'docs';
-
 function mapInitialTab(sub?: LibrarySubTab): VaultTabId {
   if (sub === 'hooks') return 'hooks';
   if (sub === 'dm-inbox') return 'dm-inbox';
@@ -130,6 +134,8 @@ function mapInitialTab(sub?: LibrarySubTab): VaultTabId {
 
 export const SavedVaultHooksView: React.FC<SavedVaultHooksViewProps> = ({
   initialTab,
+  controlledTab,
+  hideInternalTabs = false,
   user,
   accessToken,
   isSigningIn,
@@ -162,6 +168,8 @@ export const SavedVaultHooksView: React.FC<SavedVaultHooksViewProps> = ({
   onSendReelToVideoAnalyzer,
   onSendReelToBoardAgent,
   onAddReelToBoard,
+  onAdaptReelInStudio,
+  onBuildBlueprintInStudio,
   onSendHookToBoard,
   onOpenHookInStudio,
   onOpenSettingsIntegrations,
@@ -185,7 +193,8 @@ export const SavedVaultHooksView: React.FC<SavedVaultHooksViewProps> = ({
   docSyncingScriptIds,
   docSyncErrorMap,
 }) => {
-  const [activeTab, setActiveTab] = useState<VaultTabId>(() => mapInitialTab(initialTab));
+  const [internalTab, setInternalTab] = useState<VaultTabId>(() => mapInitialTab(initialTab));
+  const activeTab = controlledTab ?? internalTab;
 
   const tabs: Array<{
     id: VaultTabId;
@@ -202,40 +211,44 @@ export const SavedVaultHooksView: React.FC<SavedVaultHooksViewProps> = ({
 
   return (
     <div data-testid="saved-vault-hooks-view" className="min-h-0 flex flex-col">
-      <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-5">
-        <div className="inline-flex flex-wrap gap-1 bg-[#13181E] border border-[#222B35] rounded-[10px] p-1">
-          {tabs.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                data-testid={`vault-tab-${tab.id}`}
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] text-[12px] font-medium transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#E89D3C] text-[#0B0E11] font-semibold'
-                    : 'text-[#8D99A6] hover:text-[#F3F5F7]'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
+      {!hideInternalTabs && (
+        <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-5">
+          <div className="inline-flex flex-wrap gap-1 bg-[#13181E] border border-[#222B35] rounded-[10px] p-1">
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`vault-tab-${tab.id}`}
+                  onClick={() => setInternalTab(tab.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] text-[12px] font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#E89D3C] text-[#0B0E11] font-semibold'
+                      : 'text-[#8D99A6] hover:text-[#F3F5F7]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {activeTab === 'reels' && (
         <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
           <ReelsResearchFeedView
             initialMode="vault"
+            userId={user?.uid || 'local-user'}
             defaultNicheLabel={defaultNicheLabel}
             onDissectReelIntoScript={onDissectReelIntoScript}
             onSendReelToVideoAnalyzer={onSendReelToVideoAnalyzer}
             onSendReelToBoardAgent={onSendReelToBoardAgent}
             onAddReelToBoard={onAddReelToBoard}
+            onAdaptInStudio={onAdaptReelInStudio}
           />
         </div>
       )}
@@ -267,6 +280,7 @@ export const SavedVaultHooksView: React.FC<SavedVaultHooksViewProps> = ({
           onAddStyleProfile={onAddStyleProfile}
           onCloneToStudio={onCloneToStudio}
           onBrainstormFromReference={onBrainstormFromReference}
+          onBuildInStudio={onBuildBlueprintInStudio}
           ultraEcoMode={ultraEcoMode}
           examplePackLoaded={examplePackLoaded}
           onLoadExamplePack={onLoadExamplePack}

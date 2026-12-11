@@ -228,6 +228,7 @@ interface ScriptStudioViewProps {
   onToggleScriptAutoDocSync?: (scriptId: string, enabled: boolean) => void;
   viralFormulaBias?: string;
   onTriggerScriptNextMoveChip?: (chip: NextMoveActionChip, script: ScriptBlueprint) => void;
+  onAddToPipeline?: (script: ScriptBlueprint) => void;
   onLoadMultipliedCarousel?: (payload: {
     title: string;
     subtitle: string;
@@ -284,6 +285,7 @@ export const ScriptStudioView: React.FC<ScriptStudioViewProps> = ({
   onToggleScriptAutoDocSync,
   viralFormulaBias = '',
   onTriggerScriptNextMoveChip,
+  onAddToPipeline,
   onLoadMultipliedCarousel,
 }) => {
   const seriesModeEnabled = productionSettings.seriesModeEnabled;
@@ -2113,6 +2115,17 @@ export const ScriptStudioView: React.FC<ScriptStudioViewProps> = ({
                         </button>
                       );
                     })}
+                    {onAddToPipeline && (
+                      <button
+                        type="button"
+                        data-testid="script-add-to-pipeline-btn"
+                        onClick={() => onAddToPipeline(activeScript)}
+                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[#0B0D10] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ml-auto"
+                      >
+                        <Clapperboard className="w-3.5 h-3.5 shrink-0" />
+                        <span>Add to Pipeline</span>
+                      </button>
+                    )}
                   </div>
 
                   {/* Google Doc Auto-Sync Status Strip */}

@@ -24,6 +24,8 @@ interface AuthLandingViewProps {
   inIframePopupBlocked?: boolean;
   standaloneSignInUrl?: string;
   guestNotice?: string | null;
+  selectedPlan?: { tier: string; billingCycle: string } | null;
+  onBackToLanding?: () => void;
   onGoogleSignIn: () => Promise<void>;
   onGoogleSignInRedirect: () => Promise<void>;
   onGuestSignIn: () => Promise<void>;
@@ -39,6 +41,8 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
   inIframePopupBlocked = false,
   standaloneSignInUrl,
   guestNotice = null,
+  selectedPlan = null,
+  onBackToLanding,
   onGoogleSignIn,
   onGoogleSignInRedirect,
   onGuestSignIn,
@@ -208,6 +212,27 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
       {/* Right / Bottom: Login & Registration Panel */}
       <main className="lg:col-span-6 xl:col-span-5 flex flex-col justify-center px-5 sm:px-10 py-8 sm:py-12 pb-safe bg-[#070B0E]">
         <div className="w-full max-w-md mx-auto space-y-6">
+          {onBackToLanding && (
+            <button
+              type="button"
+              onClick={onBackToLanding}
+              className="inline-flex items-center gap-1.5 text-xs font-mono text-[#8CA0AB] hover:text-[#F1F5F6] transition-colors cursor-pointer"
+            >
+              <span>←</span>
+              <span>Back to YouTuMax</span>
+            </button>
+          )}
+
+          {selectedPlan && (
+            <div className="inline-flex items-center gap-2 rounded-full border border-[#F28C28]/40 bg-[#F28C28]/10 px-3 py-1 font-mono text-[11px] font-semibold text-[#FBBF24]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" />
+              <span>
+                Selected plan: {selectedPlan.tier.charAt(0).toUpperCase() + selectedPlan.tier.slice(1)} ·{' '}
+                {selectedPlan.billingCycle === 'yearly' ? 'Yearly' : 'Monthly'}
+              </span>
+            </div>
+          )}
+
           <div className="space-y-2">
             <h2 className="font-display text-3xl sm:text-4xl font-bold text-[#F1F5F6] leading-tight">
               Sign in or create your account

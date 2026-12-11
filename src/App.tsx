@@ -1,11 +1,44 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { MotionConfig } from 'motion/react';
-import { Loader2, MailCheck, RefreshCw, Plus, Clock, X, Keyboard } from 'lucide-react';
-import { TopBar, ActiveTab } from './components/TopBar';
-import { NavigationDrawer } from './components/NavigationDrawer';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Loader2,
+  MailCheck,
+  RefreshCw,
+  Plus,
+  Clock,
+  X,
+  Keyboard,
+} from 'lucide-react';
+import type { ActiveTab } from './components/TopBar';
 import { QuickJumpModal } from './components/QuickJumpModal';
 import { SystemStatusView } from './components/SystemStatusView';
+import { WorkspaceShell } from './components/layout/WorkspaceShell';
+import {
+  WorkspaceTopStrip,
+  type WorkspaceResumeTarget,
+} from './components/layout/WorkspaceTopStrip';
+import { DnaTransitionBridge } from './components/onboarding/DnaTransitionBridge';
+import {
+  loadFirstVideoChecklist,
+  saveFirstVideoChecklist,
+  type FirstVideoChecklistState,
+} from './utils/firstVideoChecklist';
+import {
+  DEFAULT_SUB_TABS,
+  mapLegacyTabToWorkspace,
+  mapWorkspaceToLegacyTab,
+  parseWorkspaceLocationFromUrl,
+  syncWorkspaceUrl,
+  type WorkspaceSection,
+  type WorkspaceSubTab,
+  type WorkspaceSubTabMap,
+} from './components/layout/workspaceNavigation';
+import { SoundsLibraryView } from './components/SoundsLibraryView';
+import type { GlobalAudioTrackRow } from './utils/audioLibraryUtils';
+import { WorkspacePlanUsageView } from './components/WorkspacePlanUsageView';
 import {
   syncBrandIdentityToBrandProfile,
   type BrandIdentityProfile,
@@ -21,6 +54,8 @@ import {
 import { ChannelPerformanceView } from './components/ChannelPerformanceView';
 import { ScheduleFocusView } from './components/ScheduleFocusView';
 import {
+  getLinkedAssets,
+  linkAssetToAgent,
   updateLiveWorkspaceState,
   type AgentActionReceiptItem,
 } from './utils/ecosystemBus';
@@ -100,7 +135,10 @@ import {
   stripAiBoardBlueprintThumbnailsForStorage,
   stripVideoAnalysisThumbnailsForStorage,
 } from './utils/blueprintThumbnailDb';
-import { AuthLandingView } from './components/AuthLandingView';
+import {
+  LandingPage,
+  type SelectedPlanPayload,
+} from './components/landing/LandingPage';
 import { OnboardingExperience } from './components/OnboardingExperience';
 import { InteractiveStudioTour } from './components/InteractiveStudioTour';
 import {
@@ -762,7 +800,94 @@ export default function App() {
     }
   }, []);
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('aiboard');
+  const [landingPreviewActive, setLandingPreviewActive] = useState<boolean>(() => {
+    try {
+      const url = new URL(window.location.href);
+      return url.searchParams.get('landing') === '1' || url.pathname === '/landing';
+    } catch {
+      return false;
+    }
+  });
+
+  const initialAuthOpen = useMemo(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return Boolean(params.get('ytm_google_auth')) || params.get('auth') === '1';
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const initialSelectedPlan = useMemo<SelectedPlanPayload | null>(() => {
+    try {
+      const raw = window.sessionStorage.getItem('youtumax_selected_plan');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<SelectedPlanPayload>;
+      if (
+        (parsed.tier === 'creator' || parsed.tier === 'pro' || parsed.tier === 'studio') &&
+        (parsed.billingCycle === 'monthly' || parsed.billingCycle === 'yearly')
+      ) {
+        return { tier: parsed.tier, billingCycle: parsed.billingCycle };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const exitLandingPreviewToWorkspace = useCallback(() => {
+    setLandingPreviewActive(false);
+    try {
+      const url = new URL(window.location.href);
+      let changed = false;
+      if (url.searchParams.get('landing') === '1') {
+        url.searchParams.delete('landing');
+        changed = true;
+      }
+      if (url.pathname === '/landing') {
+        url.pathname = '/';
+        changed = true;
+      }
+      if (changed) {
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch {
+      // ignore history errors
+    }
+  }, []);
+
+  const initialWorkspaceLocation = useMemo(
+    () =>
+      parseWorkspaceLocationFromUrl(
+        typeof window !== 'undefined' ? window.location.href : 'http://localhost/'
+      ),
+    []
+  );
+
+  const [activeSection, setActiveSection] = useState<WorkspaceSection>(
+    initialWorkspaceLocation.section
+  );
+  const [activeSubTabs, setActiveSubTabs] = useState<WorkspaceSubTabMap>(
+    initialWorkspaceLocation.subTabs
+  );
+  const [discoverTrackedMode, setDiscoverTrackedMode] = useState<'creators' | 'my-channel'>(
+    'creators'
+  );
+  const [discoverSoundsMode, setDiscoverSoundsMode] = useState<'library' | 'sound-lab'>('library');
+  const [vaultBlueprintsMode, setVaultBlueprintsMode] = useState<
+    'blueprints' | 'hooks' | 'analyzer' | 'dm-inbox' | 'docs'
+  >('blueprints');
+  const [studioScriptsMode, setStudioScriptsMode] = useState<
+    'scripts' | 'brainstorm' | 'storyboard'
+  >('scripts');
+  const [pipelineMode, setPipelineMode] = useState<'shoot-board' | 'timeline'>('shoot-board');
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
+    mapWorkspaceToLegacyTab(
+      initialWorkspaceLocation.section,
+      initialWorkspaceLocation.subTabs[initialWorkspaceLocation.section]
+    )
+  );
   const [librarySubTab, setLibrarySubTab] = useState<LibrarySubTab>('vault');
   const [studioMobileScreen, setStudioMobileScreen] = useState<StudioMobileScreen>('overview');
   const [studioViewMode, setStudioViewMode] = useState<StudioViewMode>('editor');
@@ -770,6 +895,78 @@ export default function App() {
     useState<CarouselWorkspaceMode>('photo-designer');
   const [analyzerMode, setAnalyzerMode] = useState<'video' | 'script-learning'>('video');
   const [navHistory, setNavHistory] = useState<MobileNavLocation[]>([]);
+
+  const handleSelectWorkspaceSection = useCallback(
+    (section: WorkspaceSection) => {
+      setActiveSection(section);
+      const subTab = activeSubTabs[section];
+      setActiveTab(mapWorkspaceToLegacyTab(section, subTab));
+    },
+    [activeSubTabs]
+  );
+
+  const handleSelectWorkspaceSubTab = useCallback(
+    (section: WorkspaceSection, subTab: WorkspaceSubTab) => {
+      setActiveSection(section);
+      setActiveSubTabs((prev) => ({ ...prev, [section]: subTab }));
+      if (section === 'discover' && subTab === 'sounds') {
+        setDiscoverSoundsMode('library');
+      }
+      if (section === 'studio' && subTab === 'scripts') {
+        setStudioScriptsMode('scripts');
+      }
+      setActiveTab(mapWorkspaceToLegacyTab(section, subTab));
+    },
+    []
+  );
+
+  // Fresh post-Creator DNA transition bridge (strictly in-memory, never triggered on refresh)
+  const [dnaBridgeNiche, setDnaBridgeNiche] = useState<string | null>(null);
+  const dnaBridgeLaunchTourRef = useRef(false);
+  const handleCompleteDnaBridge = useCallback(() => {
+    setDnaBridgeNiche(null);
+    if (dnaBridgeLaunchTourRef.current) {
+      dnaBridgeLaunchTourRef.current = false;
+      setProductTourOpen(true);
+    }
+  }, []);
+
+  // One-time dismissible "First Video" 3-step momentum checklist persisted in localStorage
+  const [firstVideoChecklist, setFirstVideoChecklist] = useState<FirstVideoChecklistState>(() =>
+    loadFirstVideoChecklist(true)
+  );
+  const updateFirstVideoChecklist = useCallback((patch: Partial<FirstVideoChecklistState>) => {
+    setFirstVideoChecklist((prev) => {
+      const next: FirstVideoChecklistState = { ...prev, ...patch };
+      saveFirstVideoChecklist(next);
+      return next;
+    });
+  }, []);
+
+  // Dark-room Pipeline confirmation toast (positioned safely above mobile bottom nav)
+  const [pipelineToast, setPipelineToast] = useState<{
+    title: string;
+    kind: 'script' | 'carousel';
+  } | null>(null);
+  const pipelineToastTimerRef = useRef<number | null>(null);
+  const showPipelineToast = useCallback((title: string, kind: 'script' | 'carousel') => {
+    if (pipelineToastTimerRef.current) {
+      window.clearTimeout(pipelineToastTimerRef.current);
+    }
+    setPipelineToast({ title: title.trim() || (kind === 'script' ? 'Untitled Script' : 'Untitled Carousel'), kind });
+    pipelineToastTimerRef.current = window.setTimeout(() => {
+      setPipelineToast(null);
+      pipelineToastTimerRef.current = null;
+    }, 5200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pipelineToastTimerRef.current) {
+        window.clearTimeout(pipelineToastTimerRef.current);
+      }
+    };
+  }, []);
 
   const currentMobileLocation = useMemo<MobileNavLocation>(() => {
     if (activeTab === 'studio') {
@@ -811,6 +1008,28 @@ export default function App() {
       if (loc.subView === 'photo-designer' || loc.subView === 'script-planner') {
         setCarouselWorkspaceMode(loc.subView);
       }
+    }
+
+    const mapped = mapLegacyTabToWorkspace(safeTab, loc.subView);
+    setActiveSection(mapped.section);
+    setActiveSubTabs((prev) => ({
+      ...prev,
+      [mapped.section]: mapped.subTab,
+    }));
+    if (mapped.discoverTrackedMode) {
+      setDiscoverTrackedMode(mapped.discoverTrackedMode);
+    }
+    if (mapped.discoverSoundsMode) {
+      setDiscoverSoundsMode(mapped.discoverSoundsMode);
+    }
+    if (mapped.vaultBlueprintsMode) {
+      setVaultBlueprintsMode(mapped.vaultBlueprintsMode);
+    }
+    if (mapped.studioScriptsMode) {
+      setStudioScriptsMode(mapped.studioScriptsMode);
+    }
+    if (mapped.pipelineMode) {
+      setPipelineMode(mapped.pipelineMode);
     }
   };
 
@@ -1652,7 +1871,6 @@ export default function App() {
 
   // Global Unified YouTuMax AI Agent + Advanced/Developer Mode (OFF by default)
   const [mrCopilotOpen, setMrCopilotOpen] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [quickJumpOpen, setQuickJumpOpen] = useState(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -2151,10 +2369,19 @@ export default function App() {
   } = useSystemHealth(60_000, canProbeSystemHealth);
 
   useEffect(() => {
-    if (activeTab === 'system-status' && canProbeSystemHealth) {
+    if (
+      (activeTab === 'system-status' ||
+        (activeSection === 'dna' && activeSubTabs.dna === 'system-status')) &&
+      canProbeSystemHealth
+    ) {
       void refreshSystemHealth();
     }
-  }, [activeTab, canProbeSystemHealth, refreshSystemHealth]);
+  }, [activeTab, activeSection, activeSubTabs.dna, canProbeSystemHealth, refreshSystemHealth]);
+
+  useEffect(() => {
+    if (!canProbeSystemHealth || landingPreviewActive) return;
+    syncWorkspaceUrl(activeSection, activeSubTabs[activeSection]);
+  }, [canProbeSystemHealth, landingPreviewActive, activeSection, activeSubTabs]);
 
   const autoDocSyncEnabledRef = useRef(autoDocSyncEnabled);
   autoDocSyncEnabledRef.current = autoDocSyncEnabled;
@@ -4479,6 +4706,7 @@ export default function App() {
       setGoogleUser(outcome.user);
       setAccessToken(outcome.accessToken);
       setIsSigningIn(false);
+      exitLandingPreviewToWorkspace();
     } catch (err) {
       if (requireDocsScope) {
         setAccessToken(null);
@@ -4526,6 +4754,7 @@ export default function App() {
     const user = await signInWithEmail(email, password);
     setGoogleUser(user);
     setAccessToken(null);
+    exitLandingPreviewToWorkspace();
   };
 
   const handleEmailRegister = async (name: string, email: string, password: string) => {
@@ -4538,6 +4767,7 @@ export default function App() {
         `We sent a verification link to ${email}. Click the link in your inbox, then tap "Refresh Verification" to unlock cloud sync.`
       );
     }
+    exitLandingPreviewToWorkspace();
   };
 
   const handleResetPassword = async (email: string) => {
@@ -4679,7 +4909,9 @@ export default function App() {
     setCloudProfileHydrated(false);
     setOnboardingForceOpen(false);
     setProductTourOpen(false);
-    setActiveTab('aiboard');
+    setActiveSection('discover');
+    setActiveSubTabs({ ...DEFAULT_SUB_TABS });
+    setActiveTab('videoradar');
   };
 
   // Seed workspace immediately upon completing the 7-step AI Onboarding Calibration
@@ -4816,13 +5048,18 @@ export default function App() {
       }));
     }
 
-    // 8. Land on Today HQ immediately (never block onboarding exit) and kick off background VideoRadar analysis + DB-first warm-up
+    // 8. Kick off background VideoRadar analysis + DB-first warm-up, then run fresh ~2s DNA Transition Bridge into 01 Discover -> VideoRadar
     void runRadarProfileAnalysisAndBootstrap(cleanProfile).catch(() => {});
 
-    navigateTab('home');
-    if (options.launchTour) {
-      setProductTourOpen(true);
-    }
+    updateFirstVideoChecklist({ dnaMapped: true });
+    const resolvedBridgeNiche =
+      cleanProfile.radarProfile?.nicheLabel ||
+      cleanProfile.aiContext?.nicheLabel ||
+      cleanProfile.niche ||
+      'your niche';
+    dnaBridgeLaunchTourRef.current = Boolean(options.launchTour);
+    setDnaBridgeNiche(resolvedBridgeNiche);
+    handleSelectWorkspaceSubTab('discover', 'videoradar');
   };
 
   // Single structured Gemini onboarding analysis + non-blocking DB-first VideoRadar warm-up
@@ -4945,7 +5182,7 @@ export default function App() {
       }));
     }
 
-    navigateTab('home');
+    navigateTab('videoradar');
   };
 
   // Returning users (whether calibrated or skipped) opening "Recalibrate / Complete Calibration" can cancel back
@@ -9979,25 +10216,40 @@ export default function App() {
     );
   }
 
+  if (landingPreviewActive && (googleUser || guestSession || isAutostartPreview)) {
+    return (
+      <LandingPage
+        isAuthenticated
+        onEnterWorkspace={exitLandingPreviewToWorkspace}
+      />
+    );
+  }
+
   if (!googleUser && !guestSession && !isAutostartPreview) {
     const standaloneSignInUrl =
       typeof window !== 'undefined'
         ? buildStandaloneGoogleSignInUrl(window.location.href, false)
         : '?ytm_google_auth=signin';
     return (
-      <AuthLandingView
+      <LandingPage
         isSigningIn={isSigningIn}
-        isStartingGuest={isStartingGuest}
         authError={authError}
         inIframePopupBlocked={Boolean(authErrorMeta?.inIframeBlocked)}
         standaloneSignInUrl={standaloneSignInUrl}
+        guestNotice={guestNotice}
+        initialAuthOpen={initialAuthOpen}
+        initialSelectedPlan={initialSelectedPlan}
+        onClearAuthError={() => {
+          setAuthError(null);
+          setAuthErrorMeta(null);
+          setGuestNotice(null);
+        }}
         onGoogleSignIn={() => handleGoogleSignIn(false)}
         onGoogleSignInRedirect={() => handleGoogleSignInRedirect(false)}
-        onGuestSignIn={handleEnterGuestMode}
         onEmailSignIn={handleEmailSignIn}
         onEmailRegister={handleEmailRegister}
         onResetPassword={handleResetPassword}
-        guestNotice={guestNotice}
+        onAuthSuccess={exitLandingPreviewToWorkspace}
       />
     );
   }
@@ -10054,84 +10306,67 @@ export default function App() {
     );
   }
 
+  const isStudioAiAgent =
+    activeSection === 'studio' && activeSubTabs.studio === 'ai-agent';
+
   const isFullViewportStudio =
-    activeTab === 'storyboard' ||
-    activeTab === 'aiboard' ||
-    (activeTab === 'carousels' && carouselWorkspaceMode === 'photo-designer') ||
-    (activeTab === 'analyzer' && analyzerMode === 'video');
+    isStudioAiAgent ||
+    (activeSection === 'studio' &&
+      activeSubTabs.studio === 'scripts' &&
+      studioScriptsMode === 'storyboard') ||
+    (activeSection === 'studio' &&
+      activeSubTabs.studio === 'carousels' &&
+      carouselWorkspaceMode === 'photo-designer') ||
+    (activeSection === 'vault' &&
+      activeSubTabs.vault === 'blueprints' &&
+      vaultBlueprintsMode === 'analyzer' &&
+      analyzerMode === 'video');
 
-  const activeBoardObj =
-    aiBoards.find((b) => b.id === activeAiBoardId && !b.deletedAt) ||
-    aiBoards.find((b) => !b.deletedAt) ||
-    aiBoards[0];
+  const vaultQuickPickSubjects = ((): QuickPickSubjectChip[] => {
+    const chips: QuickPickSubjectChip[] = [];
+    for (const s of savedScripts.slice(0, 2)) {
+      chips.push({
+        id: `script-${s.id}`,
+        label: `Script: ${s.title.slice(0, 32)}`,
+        subject: `${s.title} — ${s.goal || s.timeline?.[0]?.spokenScript || ''}`.trim(),
+        sourceType: 'script',
+        productionFormat: s.productionFormat,
+      });
+    }
+    const currentBoard = aiBoards.find((b) => b.id === activeAiBoardId) || aiBoards[0];
+    if (currentBoard) {
+      for (const n of currentBoard.nodes) {
+        if (n.kind === 'visual-blueprint' && n.visualBlueprintData) {
+          chips.push({
+            id: `bp-${n.id}`,
+            label: `Blueprint: ${n.visualBlueprintData.videoTitle.slice(0, 28)}`,
+            subject:
+              n.visualBlueprintData.remixedConcept || n.visualBlueprintData.videoTitle,
+            sourceType: 'blueprint',
+            productionFormat: 'cinematic_visual',
+          });
+        } else if (n.kind === 'note' && n.title) {
+          chips.push({
+            id: `note-${n.id}`,
+            label: `Note: ${n.title.slice(0, 28)}`,
+            subject: `${n.title}: ${(n.content || '').slice(0, 100)}`.trim(),
+            sourceType: 'note',
+          });
+        }
+        if (chips.length >= 5) break;
+      }
+    }
+    return chips;
+  })();
 
-  return (
-    <MotionConfig reducedMotion="user">
-    <OverlayProvider
-      activeRouteKey={`${activeTab}:${aiBoardSection}:${studioViewMode}:${studioMobileScreen}:${carouselWorkspaceMode}:${analyzerMode}`}
-    >
-    <div
-      id="studio-tour-camera-stage"
-      className={`${
-        isFullViewportStudio
-          ? 'h-[100dvh] overflow-hidden'
-          : 'min-h-[100dvh] overflow-x-clip'
-      } relative flex flex-col bg-[#0B0E11] text-[#F3F5F7]`}
-    >
-      <div aria-hidden="true" className="ytm-ambient-vignette" />
-      <TopBar
-        activeTab={activeTab}
-        onSelectTab={(tab) => navigateTab(tab)}
-        onSelectLibrarySubTab={(sub) => navigateTab('library', { libraryTab: sub })}
-        onNewScript={handleCreateBlankScript}
-        user={googleUser}
-        isSigningIn={isSigningIn}
-        onSignIn={() => handleGoogleSignIn(false)}
-        onSignOut={handleGoogleSignOut}
-        guestRemainingMs={isGuestActive ? guestRemainingMs : null}
-        onExitGuest={() => handleExitGuestMode('manual')}
-        analyzerJob={analyzerJob}
-        hasUnreadAnalysis={hasUnreadAnalysis}
-        dueReminderCount={dueReminderNotes.length}
-        reasoningLevel={reasoningLevel}
-        onChangeReasoningLevel={handleChangeReasoningLevel}
-        advancedMode={advancedMode}
-        onOpenSettings={() => setSettingsModalOpen(true)}
-        onStartTour={() => {
-          navigateTab('schedule');
-          setProductTourOpen(true);
-        }}
-        copilotOpen={mrCopilotOpen}
-        onToggleCopilot={() => setMrCopilotOpen((o) => !o)}
-        mobileBackLabel={mobileBackLabel}
-        canMobileGoBack={mobileBackResolution.canGoBack}
-        currentMobileLocationLabel={currentMobileLocationLabel}
-        onMobileBack={() => handleMobileBack()}
-        onOpenDrawer={() => setDrawerOpen(true)}
-        onOpenQuickJump={() => setQuickJumpOpen(true)}
-        systemStatus={systemStatus}
-        boards={aiBoards
-          .filter((b) => !b.deletedAt && !b.archived)
-          .map((b) => ({ id: b.id, title: b.title }))}
-        activeBoardId={activeBoardObj?.id}
-        onSelectBoard={(id) => {
-          setActiveAiBoardId(id);
-          const bd = aiBoards.find((b) => b.id === id);
-          if (bd) recordResumeActivity('aiboard', bd.title, 'Continue AI Agent Board', bd.id);
-        }}
-        onCreateBoard={handleCreateBlankStrategyBoard}
-        onShareBoard={() => {
-          const summary = `${activeBoardObj?.title || 'AI Agent Board'} · ${window.location.href}`;
-          if (navigator.clipboard?.writeText) {
-            void navigator.clipboard.writeText(summary);
-          }
-          showBoardImportToast('Copied AI Agent Board snapshot link');
-        }}
-        onOpenShortcuts={() => setShortcutsModalOpen(true)}
-        isFullscreen={isFullscreen}
-        onToggleFullscreen={handleToggleFullscreen}
-      />
+  const defaultNicheLabel =
+    creatorProfile?.radarProfile?.nicheLabel ||
+    creatorProfile?.aiContext?.nicheLabel ||
+    creatorProfile?.niche ||
+    '';
 
+  const workspaceBanners = (
+    <>
       {rateLimitNotice && (
         <div
           role="alert"
@@ -10208,7 +10443,9 @@ export default function App() {
                 onClick={handleRefreshVerification}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md cursor-pointer disabled:opacity-50"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingVerification ? 'animate-spin' : ''}`} />
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isRefreshingVerification ? 'animate-spin' : ''}`}
+                />
                 Refresh Verification
               </button>
               <button
@@ -10272,329 +10509,871 @@ export default function App() {
             </div>
           );
         })()}
+    </>
+  );
 
-      <div
-        id="studio-tour-content-stage"
-        className={
-          isFullViewportStudio
-            ? 'relative z-10 flex-1 min-h-0 flex flex-col overflow-hidden'
-            : 'relative z-10 flex-1'
+  // 1-Click Connective Tissue: Discover / Vault -> 03 Studio (AI Agent)
+  const handleAdaptReelInStudio = (reel: GlobalReelItem) => {
+    const cleanTitle = (reel.title || `@${reel.creator_handle} Reel`).trim();
+    const subtitle = `@${reel.creator_handle} · ${formatCompactMetric(reel.views)} views`;
+    linkAssetToAgent(
+      {
+        id: reel.shortcode,
+        type: 'reel',
+        title: cleanTitle,
+        subtitle,
+        shortcode: reel.shortcode,
+        thumbnail_url: `/api/reels/${encodeURIComponent(reel.shortcode)}/thumb`,
+        payload: {
+          creator_handle: reel.creator_handle,
+          caption: reel.caption,
+          views: reel.views,
+          outlier_score: reel.outlier_score,
+          transcript: reel.transcript,
+          ai_breakdown: reel.ai_breakdown,
+        },
+      },
+      { silent: true }
+    );
+    handleSelectCopilotContext({
+      kind: 'video',
+      title: cleanTitle,
+      subtitle,
+      snippet: [
+        `Creator: @${reel.creator_handle}`,
+        reel.caption ? `Caption: ${reel.caption.slice(0, 600)}` : '',
+        reel.transcript ? `Transcript: ${reel.transcript.slice(0, 1200)}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    });
+    updateFirstVideoChecklist({ pinnedReel: true });
+    setAiBoardSection('canvas');
+    handleSelectWorkspaceSubTab('studio', 'ai-agent');
+    setMrCopilotOpen(true);
+  };
+
+  const handleAdaptSoundInStudio = (track: GlobalAudioTrackRow) => {
+    const cleanTitle = (track.title || 'Trending Sound').trim();
+    const subtitle = `${track.artist || 'Original Audio'} · ${track.usage_count.toLocaleString()} uses`;
+    linkAssetToAgent(
+      {
+        id: `sound-${track.audio_id}`,
+        type: 'template',
+        title: cleanTitle,
+        subtitle,
+        payload: {
+          kind: 'sound',
+          audio_id: track.audio_id,
+          title: cleanTitle,
+          artist: track.artist || 'Original Audio',
+          usage_count: track.usage_count,
+          avg_reel_views: track.avg_reel_views,
+          stream_url: `/api/audio/${encodeURIComponent(track.audio_id)}/stream`,
+        },
+      },
+      { silent: true }
+    );
+    handleSelectCopilotContext({
+      kind: 'script',
+      title: `Sound: ${cleanTitle}`,
+      subtitle,
+      snippet: `Trending audio track "${cleanTitle}" by ${track.artist || 'Original Audio'} (${track.usage_count.toLocaleString()} uses, avg ${Math.round(track.avg_reel_views || 0).toLocaleString()} views). Help adapt a reel concept and pacing cues around this sound.`,
+    });
+    updateFirstVideoChecklist({ pinnedReel: true });
+    setAiBoardSection('canvas');
+    handleSelectWorkspaceSubTab('studio', 'ai-agent');
+    setMrCopilotOpen(true);
+  };
+
+  const handleBuildBlueprintInStudio = (script: ScriptBlueprint) => {
+    const cleanTitle = (script.title || 'Reference Blueprint').trim();
+    const subtitle = `${script.category || 'Blueprint'} · Reference Blueprint`;
+    const firstBeat = script.timeline?.[0]?.spokenScript || script.timeline?.[0]?.visualCue || '';
+    linkAssetToAgent(
+      {
+        id: `blueprint-${script.id}`,
+        type: 'template',
+        title: cleanTitle,
+        subtitle,
+        payload: {
+          kind: 'blueprint',
+          scriptId: script.id,
+          title: cleanTitle,
+          goal: script.goal,
+          category: script.category,
+        },
+      },
+      { silent: true }
+    );
+    handleSelectCopilotContext({
+      kind: 'script',
+      title: cleanTitle,
+      subtitle,
+      snippet: [script.goal, firstBeat].filter(Boolean).join('\n').slice(0, 1200),
+    });
+    setAiBoardSection('canvas');
+    handleSelectWorkspaceSubTab('studio', 'ai-agent');
+    setMrCopilotOpen(true);
+  };
+
+  const handleBuildNoteInStudio = (note: IdeaNote) => {
+    const cleanTitle = (note.title || note.content.slice(0, 64) || 'Quick Note').trim();
+    const subtitle = `Quick Note · ${note.category}`;
+    linkAssetToAgent(
+      {
+        id: `note-${note.id}`,
+        type: 'board_item',
+        title: cleanTitle,
+        subtitle,
+        payload: {
+          kind: 'note',
+          noteId: note.id,
+          title: cleanTitle,
+          content: note.content,
+          category: note.category,
+        },
+      },
+      { silent: true }
+    );
+    handleSelectCopilotContext({
+      kind: 'note',
+      title: cleanTitle,
+      subtitle,
+      snippet: note.content.slice(0, 1500),
+    });
+    setAiBoardSection('canvas');
+    handleSelectWorkspaceSubTab('studio', 'ai-agent');
+    setMrCopilotOpen(true);
+  };
+
+  // 1-Click Connective Tissue: 03 Studio (Scripts & Carousels) -> 04 Pipeline ("Ready to Film")
+  const handleAddScriptToPipeline = (script: ScriptBlueprint) => {
+    const linked = getLinkedAssets();
+    const refAsset =
+      linked.find((a) => a.type === 'reel') ||
+      linked.find((a) => (a.payload as { kind?: string } | undefined)?.kind === 'sound');
+    const refNote = refAsset ? `Ref: ${refAsset.title}` : '';
+    const updatedScript: ScriptBlueprint = {
+      ...script,
+      productionStage: 'scripted',
+      ...(refNote && !script.audioDirection?.trim() ? { audioDirection: refNote } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    handleUpdateScript(updatedScript);
+    updateFirstVideoChecklist({ draftedScript: true });
+    showPipelineToast(script.title || 'Untitled Script', 'script');
+  };
+
+  const handleAddCarouselToPipeline = (deck: CarouselDeck) => {
+    handleSaveCarouselDeck({
+      ...deck,
+      productionStage: 'scripted',
+      updatedAt: new Date().toISOString(),
+    });
+    updateFirstVideoChecklist({ draftedScript: true });
+    showPipelineToast(deck.title || 'Untitled Carousel', 'carousel');
+  };
+
+  // Returning-user minimal 1-line resume target (prioritizes Ready to Film, then latest active draft)
+  const workspaceResumeTarget: WorkspaceResumeTarget | null = (() => {
+    const visibleScripts = savedScripts
+      .filter((s) => !s.archived)
+      .slice()
+      .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime());
+    const sortedCarousels = carouselDecks
+      .slice()
+      .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime());
+
+    const readyScript = visibleScripts.find((s) => s.productionStage === 'scripted');
+    if (readyScript) {
+      return {
+        id: readyScript.id,
+        kind: 'script',
+        title: readyScript.title || 'Untitled Script',
+        stageLabel: 'Ready to Film',
+      };
+    }
+    const readyCarousel = sortedCarousels.find((d) => d.productionStage === 'scripted');
+    if (readyCarousel) {
+      return {
+        id: readyCarousel.id,
+        kind: 'carousel',
+        title: readyCarousel.title || 'Untitled Carousel',
+        stageLabel: 'Ready to Film',
+      };
+    }
+    const latestScript = visibleScripts.find((s) => s.productionStage !== 'posted');
+    if (latestScript) {
+      return {
+        id: latestScript.id,
+        kind: 'script',
+        title: latestScript.title || 'Untitled Script',
+        stageLabel:
+          latestScript.productionStage === 'edited'
+            ? 'In Edit'
+            : latestScript.productionStage === 'shot'
+              ? 'Filmed'
+              : 'Draft',
+      };
+    }
+    const latestCarousel = sortedCarousels.find((d) => d.productionStage !== 'posted');
+    if (latestCarousel) {
+      return {
+        id: latestCarousel.id,
+        kind: 'carousel',
+        title: latestCarousel.title || 'Untitled Carousel',
+        stageLabel: 'Carousel Draft',
+      };
+    }
+    return null;
+  })();
+
+  const discoverTopStrip = (
+    <WorkspaceTopStrip
+      checklist={firstVideoChecklist}
+      resumeTarget={workspaceResumeTarget}
+      onDismissChecklist={() => updateFirstVideoChecklist({ dismissed: true })}
+      onTriggerStepDna={() => handleSelectWorkspaceSection('dna')}
+      onTriggerStepPinReel={() => handleSelectWorkspaceSubTab('discover', 'videoradar')}
+      onTriggerStepDraftScript={() => handleSelectWorkspaceSubTab('studio', 'scripts')}
+      onResumeTarget={(target) => {
+        if (target.kind === 'script') {
+          handleSelectScript(target.id, true);
+          setStudioScriptsMode('scripts');
+          handleSelectWorkspaceSubTab('studio', 'scripts');
+        } else {
+          setActiveCarouselDeckId(target.id);
+          persistWorkspaceDebounced({ activeCarouselDeckId: target.id });
+          handleSelectWorkspaceSubTab('studio', 'carousels');
+        }
+      }}
+    />
+  );
+
+  const renderSavedVaultView = (
+    controlledTab: 'reels' | 'hooks' | 'blueprints' | 'dm-inbox' | 'docs'
+  ) => (
+    <SavedVaultHooksView
+      controlledTab={controlledTab}
+      hideInternalTabs
+      user={googleUser}
+      accessToken={accessToken}
+      isSigningIn={isSigningIn}
+      authError={authError}
+      onSignIn={() => handleGoogleSignIn(true)}
+      onSignOut={handleGoogleSignOut}
+      defaultNicheLabel={defaultNicheLabel}
+      savedScripts={savedScripts}
+      referenceScripts={effectiveVaultScripts}
+      styleProfiles={styleProfiles}
+      activeStyleId={activeStyleId}
+      activeStyle={activeStyle}
+      carouselDecks={carouselDecks}
+      aiBoards={aiBoards}
+      activeAiBoardId={activeAiBoardId}
+      docsSelectedScriptId={docsSelectedScriptId}
+      onSelectDocsScriptId={setDocsSelectedScriptId}
+      exportHistory={exportHistory}
+      onRecordExport={handleRecordExport}
+      onSelectStyle={handleSelectStyleProfile}
+      onAddStyleProfile={handleAddStyleProfile}
+      onCloneToStudio={handleCloneReferenceToStudio}
+      onBrainstormFromReference={handleBrainstormFromReference}
+      examplePackLoaded={examplePackLoaded}
+      onLoadExamplePack={handleLoadExamplePack}
+      ultraEcoMode={ultraEcoMode}
+      seriesModeEnabled={productionSettings.seriesModeEnabled}
+      cameraGear={productionSettings.cameraGear || ''}
+      nicheSummary={creatorProfile?.aiContext?.nicheLabel || ''}
+      quickPickSubjects={vaultQuickPickSubjects}
+      onDissectReelIntoScript={handleDissectGlobalReelIntoScript}
+      onSendReelToVideoAnalyzer={handleSendReelToVideoAnalyzer}
+      onSendReelToBoardAgent={handleSendReelToBoardAgent}
+      onAddReelToBoard={handleAddReelToBoard}
+      onAdaptReelInStudio={handleAdaptReelInStudio}
+      onBuildBlueprintInStudio={handleBuildBlueprintInStudio}
+      onSendHookToBoard={(payload) => {
+        setPendingBoardImport({
+          sourceLabel: 'Hook Bank (210+)',
+          defaultBoardTitle: payload.title,
+          nodeSpec: {
+            kind: 'note',
+            title: payload.title,
+            content: payload.content,
+            highlights: [payload.categoryTag],
+            width: 320,
+            height: 220,
+            accentColor: '#E89D3C',
+            edgeLabel: 'Adapted Hook',
+          },
+        });
+      }}
+      onOpenHookInStudio={({
+        subject,
+        variation,
+        sourceTemplate,
+        category,
+        productionFormat,
+      }) => {
+        const isSilent = productionFormat === 'cinematic_visual';
+        const readyPayload: ReadyProjectPayload = {
+          hasValidDeliverable: true,
+          title: `${subject.slice(0, 48)} (${variation.style})`,
+          productionFormat,
+          platforms: ['instagram', 'tiktok', 'youtube'],
+          summaryLine: `Adapted from Vault Hook Bank (${category}): ${sourceTemplate}`,
+          audioDirection: variation.audioCue,
+          totalDurationSec: 20,
+          cameraGearUsed:
+            productionSettings.cameraGear ||
+            '35mm f/1.8 prime · 24fps · 1/50 shutter · single side-key + negative fill',
+          captionOrNotes: variation.hookText,
+          items: [
+            {
+              id: 'hook-beat-1',
+              timecode: '0:00–0:03',
+              label: 'Beat 1 · Hook (0–3s)',
+              cameraFraming: 'Tight high-contrast opening frame · 35mm f/1.8',
+              actionLighting: '45° directional key light + deep negative fill',
+              visual: variation.visualDirection,
+              spokenOrVoiceover: isSilent ? '' : variation.hookText,
+              onScreenText: variation.onScreenText,
+              audioCue: variation.audioCue,
+              notes: variation.whyItWorks,
+            },
+            {
+              id: 'hook-beat-2',
+              timecode: '0:03–0:12',
+              label: 'Beat 2 · Visual Proof & Execution (3–12s)',
+              cameraFraming: 'Medium 3/4 tracking or locked tripod angle',
+              actionLighting: 'Maintain consistent shadow side toward the lens',
+              visual: `Medium-wide three-quarter angle demonstrating ${subject} in continuous motion.`,
+              spokenOrVoiceover: isSilent
+                ? ''
+                : `Here is how the setup locks in for ${subject} step by step.`,
+              onScreenText: subject.slice(0, 36).toUpperCase(),
+              audioCue: 'Rhythmic foley transitions synced to cuts',
+              notes: 'Core proof sequence',
+            },
+            {
+              id: 'hook-beat-3',
+              timecode: '0:12–0:20',
+              label: 'Beat 3 · Payoff & Resolution (12–20s)',
+              cameraFraming: 'Hero composition with foreground depth',
+              actionLighting: 'Sculpted practical rim + key balance',
+              visual: `Side-by-side or final hero payoff shot of ${subject}.`,
+              spokenOrVoiceover: isSilent
+                ? ''
+                : 'Compare the starting frame with the final sculpted result.',
+              onScreenText: 'BEFORE → AFTER',
+              audioCue: 'Resonant low sub-bass hit + room tone tail',
+              notes: 'Final payoff & save trigger',
+            },
+          ],
+        };
+
+        void handleCreateScriptFromAiBoard(readyPayload.title, variation.hookText, {
+          readyProject: readyPayload,
+          productionFormat,
+          cameraGear: productionSettings.cameraGear,
+        });
+      }}
+      onOpenSettingsIntegrations={() => setSettingsModalOpen(true)}
+      onNotify={showBoardImportToast}
+      onSendDmConceptToBoard={({ concept, sourceUrl, senderNote, whyItWorked }) => {
+        const beatsLines = concept.beats
+          .map(
+            (b: {
+              timing: string;
+              label: string;
+              visualDirection: string;
+              audioOrDialogue: string;
+              onScreenText?: string;
+            }) =>
+              `- [${b.timing}] ${b.label}: ${b.visualDirection} | Audio: ${b.audioOrDialogue}${
+                b.onScreenText ? ` | Text: "${b.onScreenText}"` : ''
+              }`
+          )
+          .join('\n');
+
+        const noteBody = [
+          `FORMAT: ${concept.productionFormat}`,
+          `HOOK: ${concept.hook}`,
+          `ANGLE: ${concept.angleSummary}`,
+          senderNote ? `DM NOTE: ${senderNote}` : '',
+          whyItWorked ? `WHY SOURCE WORKED: ${whyItWorked}` : '',
+          sourceUrl ? `SOURCE REEL: ${sourceUrl}` : '',
+          '',
+          'SHOOT-READY BEATS:',
+          beatsLines,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        setPendingBoardImport({
+          sourceLabel: 'Instagram DM Inbox',
+          defaultBoardTitle: concept.title,
+          nodeSpec: {
+            kind: 'note',
+            title: concept.title,
+            content: noteBody,
+            highlights: ['DM Inbox', concept.productionFormat],
+            width: 320,
+            height: 260,
+            accentColor: '#E89D3C',
+            edgeLabel: 'DM Concept',
+          },
+        });
+      }}
+      onOpenDmConceptInStudio={({ concept, senderNote, whyItWorked }) => {
+        const isSilent = concept.productionFormat === 'cinematic_visual';
+        const readyPayload: ReadyProjectPayload = {
+          hasValidDeliverable: true,
+          title: concept.title,
+          productionFormat: concept.productionFormat,
+          platforms: ['instagram', 'tiktok', 'youtube'],
+          summaryLine: concept.angleSummary,
+          audioDirection:
+            concept.beats[0]?.audioOrDialogue ||
+            (isSilent
+              ? 'Foley + tactile sound design (zero spoken dialogue)'
+              : 'Crisp spoken delivery'),
+          totalDurationSec: Math.max(12, concept.beats.length * 5),
+          cameraGearUsed:
+            productionSettings.cameraGear ||
+            '35mm f/1.8 prime · 24fps · 1/50 shutter · directional key + negative fill',
+          captionOrNotes: [
+            concept.hook,
+            senderNote ? `Sender Note: ${senderNote}` : '',
+            whyItWorked ? `Reference Mechanic: ${whyItWorked}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          items: concept.beats.map(
+            (
+              b: {
+                id?: string;
+                timing?: string;
+                label?: string;
+                visualDirection: string;
+                audioOrDialogue: string;
+                onScreenText?: string;
+              },
+              idx: number
+            ) => ({
+              id: b.id || `dm-beat-${idx + 1}`,
+              timecode: b.timing || `0:0${idx * 4}–0:0${(idx + 1) * 4}`,
+              label: b.label || `Beat ${idx + 1}`,
+              cameraFraming:
+                idx === 0
+                  ? 'Tight pattern-interrupt frame · 35mm f/1.8'
+                  : 'Intentional medium/wide angle',
+              actionLighting: 'High-contrast directional key + negative fill',
+              visual: b.visualDirection,
+              spokenOrVoiceover: isSilent ? '' : b.audioOrDialogue,
+              onScreenText: b.onScreenText || '',
+              audioCue: isSilent
+                ? b.audioOrDialogue
+                : 'Clean vocal pocket + subtle transition foley',
+              notes: idx === 0 ? concept.hook : concept.angleSummary,
+            })
+          ),
+        };
+
+        void handleCreateScriptFromAiBoard(concept.title, concept.hook, {
+          readyProject: readyPayload,
+          productionFormat: concept.productionFormat,
+          cameraGear: productionSettings.cameraGear,
+        });
+      }}
+      onUpdateCreatorMemory={handleUpdateCreatorMemory}
+      onOpenAutoCreatedBoard={(autoBoard) => {
+        const exists = aiBoards.some((b) => b.id === autoBoard.id);
+        if (!exists) {
+          handleCreateAiBoard(autoBoard);
+        } else {
+          setActiveAiBoardId(autoBoard.id);
+        }
+        setAiBoardSection('canvas');
+        navigateTab('aiboard');
+        showBoardImportToast(
+          `Opened Auto-Created 3-Zone Strategy Board: "${autoBoard.title}"`
+        );
+      }}
+      onOpenScript={(scriptId) => {
+        handleSelectScript(scriptId, true);
+        navigateTab('studio', { studioScreen: 'editor' });
+      }}
+      onStartFilmingScript={(scriptId) => {
+        handleSelectScript(scriptId);
+        setFilmingScriptId(scriptId);
+      }}
+      onAdvanceScriptStage={(script, nextStage) =>
+        handleUpdateScript({
+          ...script,
+          productionStage: nextStage,
+          updatedAt: new Date().toISOString(),
+        })
+      }
+      onOpenCarousel={(deckId) => {
+        setActiveCarouselDeckId(deckId);
+        persistWorkspaceDebounced({ activeCarouselDeckId: deckId });
+        navigateTab('carousels', { carouselMode: 'photo-designer' });
+      }}
+      onAdvanceCarouselStage={handleAdvanceCarouselStage}
+      onLinkScriptDoc={handleLinkScriptDoc}
+      autoDocSyncEnabled={autoDocSyncEnabled}
+      onRequestToggleAutoDocSync={handleRequestToggleAutoDocSync}
+      pendingAutoDocQueueCount={pendingAutoDocQueue.length}
+      onSyncPendingDocsNow={handleSyncPendingDocsNow}
+      isAutoSyncingDocs={isAutoSyncingDocs}
+      onManualSyncSingleScript={async (scriptId) =>
+        handleRequestManualSyncScriptDoc(scriptId)
+      }
+      docSyncingScriptIds={docSyncingIds}
+      docSyncErrorMap={docSyncErrorMap}
+    />
+  );
+
+  return (
+    <MotionConfig reducedMotion="user">
+    <OverlayProvider
+      activeRouteKey={`${activeSection}:${activeSubTabs[activeSection]}:${aiBoardSection}:${studioViewMode}:${studioMobileScreen}:${carouselWorkspaceMode}:${analyzerMode}`}
+    >
+      <>
+      <WorkspaceShell
+        activeSection={activeSection}
+        activeSubTabs={activeSubTabs}
+        onSelectSection={handleSelectWorkspaceSection}
+        onSelectSubTab={handleSelectWorkspaceSubTab}
+        onOpenQuickNote={() => setQuickNoteOpen(true)}
+        onToggleAiAgent={() => setMrCopilotOpen((o) => !o)}
+        onOpenQuickJump={() => setQuickJumpOpen(true)}
+        aiAgentOpen={mrCopilotOpen}
+        hideAiAgentTrigger={isStudioAiAgent}
+        fullViewportContent={isFullViewportStudio}
+        creatorHandle={creatorProfile?.instagramHandle || igPulseState.instagramUrlOrHandle || null}
+        creatorDisplayName={googleUser?.displayName || googleUser?.email || null}
+        dueReminderCount={dueReminderNotes.length}
+        banners={workspaceBanners}
+        videoRadarSlot={
+          <>
+            {discoverTopStrip}
+            <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5">
+              <ReelsResearchFeedView
+                initialMode="feed"
+                defaultNicheLabel={defaultNicheLabel}
+                userId={syncedUid || googleUser?.uid || 'local-user'}
+                initialReelShortcode={focusedRadarReelShortcode}
+                onConsumeInitialReelShortcode={() => setFocusedRadarReelShortcode(null)}
+                initialSearchQuery={focusedRadarSearchQuery}
+                onConsumeInitialSearchQuery={() => setFocusedRadarSearchQuery(null)}
+                onDissectReelIntoScript={handleDissectGlobalReelIntoScript}
+                onSendReelToVideoAnalyzer={handleSendReelToVideoAnalyzer}
+                onSendReelToBoardAgent={handleSendReelToBoardAgent}
+                onAddReelToBoard={handleAddReelToBoard}
+                onAdaptInStudio={handleAdaptReelInStudio}
+              />
+            </div>
+          </>
         }
       >
-        {(activeTab === 'schedule' || activeTab === 'home' || activeTab === 'notes') && (
-          <div key={`tab-schedule-${activeTab}`} className="animate-view-enter">
-            <ScheduleFocusView
-              initialSection={activeTab === 'notes' ? 'notes' : 'calendar'}
+        {/* ============================================================
+            01 DISCOVER · SOUNDS LIBRARY & SOUND LAB
+            ============================================================ */}
+        {activeSection === 'discover' && activeSubTabs.discover === 'sounds' && (
+          <div key={`discover-sounds-${discoverSoundsMode}`} className="animate-view-enter">
+            {discoverTopStrip}
+            {discoverSoundsMode === 'library' ? (
+              <SoundsLibraryView
+                mode="library"
+                onOpenSoundLab={() => setDiscoverSoundsMode('sound-lab')}
+                onSelectReel={(reel) => setPlayingJumpReel(reel)}
+                onAdaptSoundInStudio={handleAdaptSoundInStudio}
+              />
+            ) : (
+              <div>
+                <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+                  <button
+                    type="button"
+                    onClick={() => setDiscoverSoundsMode('library')}
+                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg border border-white/[0.08] bg-[#111419] hover:border-amber-500/40 text-xs font-medium text-[#D4D4D8] hover:text-[#F8FAFC] cursor-pointer transition-colors"
+                  >
+                    ← Back to Sounds Library
+                  </button>
+                </div>
+                <SoundLabView
+                  savedScripts={savedScripts}
+                  tracks={musicTracks}
+                  onTrackGenerated={handleTrackGenerated}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ============================================================
+            01 DISCOVER · TRACKED CHANNELS (+ MY CHANNEL PULSE)
+            ============================================================ */}
+        {activeSection === 'discover' && activeSubTabs.discover === 'tracked' && (
+          <div key={`discover-tracked-${discoverTrackedMode}`} className="animate-view-enter">
+            {discoverTopStrip}
+            <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4 flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+              <button
+                type="button"
+                onClick={() => setDiscoverTrackedMode('creators')}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  discoverTrackedMode === 'creators'
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-semibold'
+                    : 'bg-[#111419] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
+                }`}
+              >
+                Tracked Channels
+              </button>
+              <button
+                type="button"
+                onClick={() => setDiscoverTrackedMode('my-channel')}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  discoverTrackedMode === 'my-channel'
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-semibold'
+                    : 'bg-[#111419] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
+                }`}
+              >
+                My Channel Pulse
+              </button>
+            </div>
+
+            {discoverTrackedMode === 'creators' ? (
+              <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-4">
+                <ReelsResearchFeedView
+                  initialMode="tracked"
+                  defaultNicheLabel={defaultNicheLabel}
+                  userId={syncedUid || googleUser?.uid || 'local-user'}
+                  onDissectReelIntoScript={handleDissectGlobalReelIntoScript}
+                  onSendReelToVideoAnalyzer={handleSendReelToVideoAnalyzer}
+                  onSendReelToBoardAgent={handleSendReelToBoardAgent}
+                  onAddReelToBoard={handleAddReelToBoard}
+                  onAdaptInStudio={handleAdaptReelInStudio}
+                />
+              </div>
+            ) : (
+              <ChannelPerformanceView
+                igPulseState={igPulseState}
+                isSyncingIgPulse={isSyncingIgPulse}
+                igPulseError={igPulseError}
+                connectedIgHandle={
+                  creatorProfile?.instagramHandle || igPulseState.instagramUrlOrHandle || null
+                }
+                vaultScripts={savedScripts}
+                savedAnalyses={savedAnalyses}
+                ultraEcoMode={ultraEcoMode}
+                onChangeIgPulseUrl={handleChangeIgPulseUrl}
+                onToggleIgPulseAutoSync={handleToggleIgPulseAutoSync}
+                onChangeIgPulseTimelineWindow={handleChangeIgPulseTimelineWindow}
+                onSyncIgPulseNow={handleSyncInstagramPulse}
+                onScheduleIgPulseReminder={handleScheduleIgPulseReminder}
+                onScheduleAllIgPulseReminders={handleScheduleAllIgPulseReminders}
+                onDropIgPulseSuggestion={handleDropIgPulseSuggestion}
+                onDropAllIgPulseSuggestions={handleDropAllIgPulseSuggestions}
+                onUpdateIgPostVerifiedViews={handleUpdateIgPostVerifiedViews}
+                onApplyBulkVerifiedViews={handleApplyBulkVerifiedIgViews}
+                onOpenStrategyBoard={() => navigateTab('aiboard')}
+                onOpenProfileSettings={() => navigateTab('profile')}
+                onTriggerPulseOutlierAction={handleTriggerNextMoveChip}
+                onAttachReelContextAndDissect={handleAttachReelContextAndDissect}
+                onDissectReelIntoScript={handleDissectGlobalReelIntoScript}
+                onSendReelToVideoAnalyzer={handleSendReelToVideoAnalyzer}
+                onSendReelToBoardAgent={handleSendReelToBoardAgent}
+              />
+            )}
+          </div>
+        )}
+
+        {/* ============================================================
+            02 VAULT · SAVED REELS
+            ============================================================ */}
+        {activeSection === 'vault' && activeSubTabs.vault === 'saved-reels' && (
+          <div key="vault-saved-reels" data-tour="reference-vault" className="animate-view-enter">
+            {renderSavedVaultView('reels')}
+          </div>
+        )}
+
+        {/* ============================================================
+            02 VAULT · BLUEPRINTS (+ HOOK BANK, VIDEO ANALYZER, DM INBOX, DOCS)
+            ============================================================ */}
+        {activeSection === 'vault' && activeSubTabs.vault === 'blueprints' && (
+          <div
+            key={`vault-blueprints-${vaultBlueprintsMode}`}
+            data-tour="reference-vault"
+            className={`animate-view-enter ${
+              vaultBlueprintsMode === 'analyzer' && analyzerMode === 'video'
+                ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
+                : ''
+            }`}
+          >
+            <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-1 flex items-center gap-1.5 overflow-x-auto scrollbar-none shrink-0">
+              {(
+                [
+                  { id: 'blueprints', label: `Reference Blueprints (${effectiveVaultScripts.length})` },
+                  { id: 'hooks', label: 'Hook Bank (210+)' },
+                  { id: 'analyzer', label: 'Video Analyzer' },
+                  { id: 'dm-inbox', label: 'DM Inbox' },
+                  { id: 'docs', label: 'Google Docs' },
+                ] as const
+              ).map((item) => {
+                const active = vaultBlueprintsMode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`vault-submode-${item.id}`}
+                    onClick={() => setVaultBlueprintsMode(item.id)}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-semibold'
+                        : 'bg-[#111419] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {vaultBlueprintsMode === 'analyzer' ? (
+              <div
+                className={
+                  analyzerMode === 'video'
+                    ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
+                    : ''
+                }
+              >
+                <VideoAnalyzerView
+                  selectedFile={analyzerFile}
+                  previewUrl={analyzerPreviewUrl}
+                  linkMetadata={analyzerLinkMeta}
+                  videoMetadata={analyzerVideoMeta}
+                  highDetail={analyzerHighDetail}
+                  onHighDetailChange={setAnalyzerHighDetail}
+                  brandNotes={analyzerBrandNotes}
+                  targetSeconds={analyzerTargetSeconds}
+                  jobState={analyzerJob}
+                  analysis={analyzerResult}
+                  savedAnalyses={savedAnalyses}
+                  onSelectSavedAnalysis={(item) => setAnalyzerResult(item)}
+                  error={analyzerError}
+                  onFilePicked={(file) => {
+                    setAnalyzerLinkMeta(null);
+                    handleAnalyzerFilePicked(file);
+                  }}
+                  onClearFile={handleAnalyzerClearFile}
+                  onBrandNotesChange={setAnalyzerBrandNotes}
+                  onTargetSecondsChange={setAnalyzerTargetSeconds}
+                  onStartAnalysis={handleStartVideoAnalysis}
+                  onAnalyzeFromLink={handleAnalyzeVideoFromLink}
+                  onDraftFromIdea={handleDraftScriptFromAnalyzer}
+                  onSendIdeaToBrainstorm={(idea, targetSec) =>
+                    handleSendTextToBrainstorm(
+                      `${idea.title} — ${idea.subtitle}\nContrarian Hook: ${idea.contrarianAngle}\nVisual Proof: ${idea.visualHookConcept}\nSecret Sauce: ${idea.secretSauceTwist}`,
+                      targetSec
+                    )
+                  }
+                  draftingIdeaId={draftingIdeaId}
+                  scripts={savedScripts}
+                  scriptLearnings={scriptLearnings}
+                  isAnalyzingScriptPerformance={isAnalyzingScriptPerformance}
+                  scriptAnalysisError={scriptAnalysisError}
+                  ultraEcoMode={ultraEcoMode}
+                  onAnalyzeScriptPerformance={handleAnalyzeScriptPerformance}
+                  onToggleScriptLearningActive={handleToggleScriptLearningActive}
+                  onDeleteScriptLearning={handleDeleteScriptLearning}
+                  analyzerMode={analyzerMode}
+                  onChangeAnalyzerMode={setAnalyzerMode}
+                  onClonePacingToStoryboard={handleClonePacingToStoryboard}
+                  onClonePacingToScript={handleClonePacingToScript}
+                  aiBoards={aiBoards
+                    .filter((b) => !b.deletedAt && !b.archived)
+                    .map((b) => ({
+                      id: b.id,
+                      title: b.title,
+                      groups: b.groups.map((g) => ({ id: g.id, title: g.title })),
+                    }))}
+                  activeAiBoardId={activeAiBoardId}
+                  onTransferToBoard={handleTransferAnalyzerToBoard}
+                  onTransferToNotes={handleTransferAnalyzerToNotes}
+                  onTransferToCopilot={handleTransferAnalyzerToCopilot}
+                  onUpdateAnalysis={handleUpdateAnalyzerResult}
+                  onImportBlueprintToBoard={handleImportBlueprintToBoard}
+                  onSendBlueprintToFilmingMode={(analysis, orderMode) => {
+                    setFilmingScriptId(null);
+                    setFilmingBlueprintOrderMode(orderMode);
+                    setFilmingVisualBlueprint(normalizeVisualBlueprintResult(analysis));
+                  }}
+                  creatorCameraGear={productionSettings.cameraGear}
+                  onTriggerBlueprintNextMoveChip={handleTriggerNextMoveChip}
+                />
+              </div>
+            ) : (
+              renderSavedVaultView(vaultBlueprintsMode)
+            )}
+          </div>
+        )}
+
+        {/* ============================================================
+            02 VAULT · SAVED SOUNDS
+            ============================================================ */}
+        {activeSection === 'vault' && activeSubTabs.vault === 'saved-sounds' && (
+          <div key="vault-saved-sounds" className="animate-view-enter">
+            <SoundsLibraryView
+              mode="saved"
+              onOpenDiscoverSounds={() => handleSelectWorkspaceSubTab('discover', 'sounds')}
+              onSelectReel={(reel) => setPlayingJumpReel(reel)}
+              onAdaptSoundInStudio={handleAdaptSoundInStudio}
+            />
+          </div>
+        )}
+
+        {/* ============================================================
+            02 VAULT · QUICK NOTES
+            ============================================================ */}
+        {activeSection === 'vault' && activeSubTabs.vault === 'quick-notes' && (
+          <div key="vault-quick-notes" className="animate-view-enter">
+            <IdeaNotesView
               notes={ideaNotes}
-              scripts={savedScripts}
-              learnings={scriptLearnings}
               calendarTasks={calendarTasks}
-              lastActivity={lastActivity}
               nowMs={reminderNowMs}
-              weekStreak={consistencyStats.weekStreak}
-              sprintsThisWeek={consistencyStats.sprintsThisWeek}
-              productionSettings={productionSettings}
-              focusedDateKey={homeFocusedDateKey}
-              onConsumeFocusedDateKey={() => setHomeFocusedDateKey(null)}
-              onUpdateProductionSettings={handleUpdateProductionSettings}
-              onOpenSettings={() => setSettingsModalOpen(true)}
-              onCreateCalendarTask={handleCreateCalendarTask}
-              onUpdateCalendarTask={handleUpdateCalendarTask}
-              onDeleteCalendarTask={handleDeleteCalendarTask}
-              onCreateNote={handleCreateIdeaNote}
-              onUpdateNote={handleUpdateIdeaNote}
-              onSnoozeNote={handleSnoozeIdeaNote}
-              onDeleteNote={handleDeleteIdeaNote}
-              onSendNoteToBrainstorm={handleSendNoteToBrainstorm}
-              onSendNoteToCarousel={handleSendNoteToCarousel}
-              onAttachNoteToCalendar={handleAttachNoteToCalendar}
-              onOpenCalendarDate={handleOpenCalendarDate}
-              onOpenBrainstorm={() => navigateTab('brainstorm')}
-              onOpenScript={(scriptId) => {
-                handleSelectScript(scriptId, true);
-                navigateTab('studio', { studioScreen: 'editor' });
-              }}
-              onStartFilmingScript={(scriptId) => {
-                handleSelectScript(scriptId);
-                setFilmingScriptId(scriptId);
-              }}
-              onResumeActivity={handleResumeActivity}
-              onCompleteSprint={handleCompleteFocusSprint}
-              onOpenViralFormulaLab={() => {
-                setAnalyzerMode('script-learning');
-                navigateTab('analyzer');
-              }}
-              igPulseState={igPulseState}
-              isSyncingIgPulse={isSyncingIgPulse}
-              igPulseError={igPulseError}
-              onChangeIgPulseUrl={handleChangeIgPulseUrl}
-              onToggleIgPulseAutoSync={handleToggleIgPulseAutoSync}
-              onChangeIgPulseTimelineWindow={handleChangeIgPulseTimelineWindow}
-              onSyncIgPulseNow={handleSyncInstagramPulse}
-              onScheduleIgPulseReminder={handleScheduleIgPulseReminder}
-              onScheduleAllIgPulseReminders={handleScheduleAllIgPulseReminders}
-              onDropIgPulseSuggestion={handleDropIgPulseSuggestion}
-              onDropAllIgPulseSuggestions={handleDropAllIgPulseSuggestions}
-              onUpdateIgPostVerifiedViews={handleUpdateIgPostVerifiedViews}
-              onApplyBulkVerifiedViews={handleApplyBulkVerifiedIgViews}
-              onOpenAiBoardTab={() => navigateTab('aiboard')}
-              creatorProfile={creatorProfile}
-              onStartQuickAction={handleStartQuickAction}
-              onNavigatePipelineStage={handleNavigatePipelineStage}
-              onStartProductTour={() => {
-                navigateTab('schedule');
-                setProductTourOpen(true);
-              }}
-              onRecalibrateProfile={() => setOnboardingForceOpen(true)}
-              onTriggerPulseOutlierAction={handleTriggerNextMoveChip}
-              savedAnalyses={savedAnalyses}
-              ultraEcoMode={ultraEcoMode}
-              onAttachReelContextAndDissect={handleAttachReelContextAndDissect}
-              onDissectReelIntoScript={handleDissectGlobalReelIntoScript}
-              onSendReelToVideoAnalyzer={handleSendReelToVideoAnalyzer}
-              onSendReelToBoardAgent={handleSendReelToBoardAgent}
               activeCaptureDevice={activeCaptureDevice}
               deviceOverride={deviceOverride}
               onChangeDeviceOverride={setDeviceOverride}
               browserAlertsEnabled={browserAlertsEnabled}
               notificationPermission={notificationPermission}
               onToggleBrowserAlerts={handleToggleBrowserAlerts}
-              focusedTimelineTab={focusedTimelineTab}
-              onConsumeFocusedTimelineTab={() => setFocusedTimelineTab(null)}
-              onOpenReelByShortcode={() => navigateTab('videoradar')}
-            />
-          </div>
-        )}
-
-        {(activeTab === 'videoradar' || activeTab === 'tracked') && (
-          <div key={`tab-${activeTab}`} className="animate-view-enter max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5">
-            <ReelsResearchFeedView
-              initialMode={activeTab === 'tracked' ? 'tracked' : 'feed'}
-              defaultNicheLabel={
-                creatorProfile?.radarProfile?.nicheLabel ||
-                creatorProfile?.aiContext?.nicheLabel ||
-                creatorProfile?.niche ||
-                ''
-              }
-              userId={syncedUid || googleUser?.uid || 'local-user'}
-              initialReelShortcode={focusedRadarReelShortcode}
-              onConsumeInitialReelShortcode={() => setFocusedRadarReelShortcode(null)}
-              initialSearchQuery={focusedRadarSearchQuery}
-              onConsumeInitialSearchQuery={() => setFocusedRadarSearchQuery(null)}
-              onDissectReelIntoScript={handleDissectGlobalReelIntoScript}
-              onSendReelToVideoAnalyzer={handleSendReelToVideoAnalyzer}
-              onSendReelToBoardAgent={handleSendReelToBoardAgent}
-              onAddReelToBoard={handleAddReelToBoard}
-            />
-          </div>
-        )}
-
-        {activeTab === 'performance' && (
-          <div key="tab-performance" className="animate-view-enter">
-            <ChannelPerformanceView
-              igPulseState={igPulseState}
-              isSyncingIgPulse={isSyncingIgPulse}
-              igPulseError={igPulseError}
-              connectedIgHandle={creatorProfile?.instagramHandle || igPulseState.instagramUrlOrHandle || null}
-              vaultScripts={savedScripts}
-              savedAnalyses={savedAnalyses}
-              ultraEcoMode={ultraEcoMode}
-              onChangeIgPulseUrl={handleChangeIgPulseUrl}
-              onToggleIgPulseAutoSync={handleToggleIgPulseAutoSync}
-              onChangeIgPulseTimelineWindow={handleChangeIgPulseTimelineWindow}
-              onSyncIgPulseNow={handleSyncInstagramPulse}
-              onScheduleIgPulseReminder={handleScheduleIgPulseReminder}
-              onScheduleAllIgPulseReminders={handleScheduleAllIgPulseReminders}
-              onDropIgPulseSuggestion={handleDropIgPulseSuggestion}
-              onDropAllIgPulseSuggestions={handleDropAllIgPulseSuggestions}
-              onUpdateIgPostVerifiedViews={handleUpdateIgPostVerifiedViews}
-              onApplyBulkVerifiedViews={handleApplyBulkVerifiedIgViews}
-              onOpenStrategyBoard={() => navigateTab('aiboard')}
-              onOpenProfileSettings={() => navigateTab('profile')}
-              onTriggerPulseOutlierAction={handleTriggerNextMoveChip}
-              onAttachReelContextAndDissect={handleAttachReelContextAndDissect}
-              onDissectReelIntoScript={handleDissectGlobalReelIntoScript}
-              onSendReelToVideoAnalyzer={handleSendReelToVideoAnalyzer}
-              onSendReelToBoardAgent={handleSendReelToBoardAgent}
-            />
-          </div>
-        )}
-
-        {activeTab === 'profile' && (
-          <div key="tab-profile" className="animate-view-enter">
-            <ProfileVoiceDnaView
-              user={googleUser}
-              isGuestSession={isGuestActive}
-              isSigningIn={isSigningIn}
-              onSignIn={() => handleGoogleSignIn(false)}
-              onSignOut={handleGoogleSignOut}
-              onExitGuest={() => handleExitGuestMode('manual')}
-              creatorProfile={creatorProfile}
-              activeBrand={
-                aiBoardBrands.find((b) => b.id === activeAiBrandId) || aiBoardBrands[0]
-              }
-              onSaveBrandIdentity={handleSaveBrandIdentity}
-              voiceDna={voiceDna}
-              onUpdateVoiceDna={handleUpdateVoiceDna}
-              creatorMemory={creatorMemory}
-              onUpdateCreatorMemory={handleUpdateCreatorMemory}
-              onReanalyzeRadarProfile={
-                creatorProfile
-                  ? () => runRadarProfileAnalysisAndBootstrap(creatorProfile)
-                  : undefined
-              }
-              onRecalibrateProfile={() => setOnboardingForceOpen(true)}
-              onOpenFullSettings={() => setSettingsModalOpen(true)}
-              onStartTour={() => {
-                navigateTab('schedule');
-                setProductTourOpen(true);
+              creatorNiche={defaultNicheLabel}
+              onOpenStudioSettings={() => setSettingsModalOpen(true)}
+              onCreateNote={handleCreateIdeaNote}
+              onUpdateNote={handleUpdateIdeaNote}
+              onSnoozeNote={handleSnoozeIdeaNote}
+              onDeleteNote={handleDeleteIdeaNote}
+              onSendToBrainstorm={handleSendNoteToBrainstorm}
+              onSendToCarousel={handleSendNoteToCarousel}
+              onBuildInStudio={handleBuildNoteInStudio}
+              onAttachNoteToCalendar={handleAttachNoteToCalendar}
+              onOpenCalendarDate={(dateKey) => {
+                handleOpenCalendarDate(dateKey);
+                setPipelineMode('timeline');
+                handleSelectWorkspaceSection('pipeline');
               }}
-              onOpenDmInbox={() => navigateTab('library', { libraryTab: 'dm-inbox' })}
             />
           </div>
         )}
 
-        {activeTab === 'system-status' && (
-          <div key="tab-system-status" className="animate-view-enter">
-            <SystemStatusView
-              health={systemHealth}
-              loading={systemHealthLoading}
-              error={systemHealthError}
-              status={systemStatus}
-              onRefresh={() => void refreshSystemHealth()}
-            />
-          </div>
-        )}
-
-        {activeTab === 'brainstorm' && (
-          <div key="tab-brainstorm" className="animate-view-enter">
-            <BrainstormView
-              creatorProfile={creatorProfile}
-              activeStyle={activeStyle}
-              styleProfiles={styleProfiles}
-              onSelectStyle={handleSelectStyleProfile}
-              savedScripts={savedScripts}
-              referenceScripts={effectiveVaultScripts}
-              ideaNotes={ideaNotes}
-              sceneLocations={sceneLocations}
-              session={currentSession}
-              onUpdateSession={handleUpdateSession}
-              pastSessions={brainstormHistory}
-              onLoadPastSession={(s) => setCurrentSession(s)}
-              onResetSession={() => setCurrentSession(createInitialSession(creatorProfile?.niche))}
-              onDraftScriptFromIdea={handleDraftScriptFromIdea}
-              onSaveNote={(payload) => handleCreateIdeaNote({ ...payload, remindAt: null })}
-              onOpenScenesTab={() => navigateTab('scenes')}
-              draftingIdeaId={draftingIdeaId}
-              ultraEcoMode={ultraEcoMode}
-              seriesModeEnabled={productionSettings.seriesModeEnabled}
-              performanceContext={performanceInsights.promptDigest}
-              performanceWinsCount={performanceInsights.totalLogged}
-            />
-          </div>
-        )}
-
-        {activeTab === 'studio' && (
-          <div key="tab-studio" data-tour="script-studio" className="animate-view-enter">
-            <ScriptStudioView
-              scripts={savedScripts}
-              activeScriptId={activeScriptId}
-              onSelectScript={(id) => handleSelectScript(id, true)}
-              onUpdateScript={handleUpdateScript}
-              onCreateBlankScript={handleCreateBlankScript}
-              onDeleteScript={handleDeleteScript}
-              onQuickGenerateScript={handleQuickGenerateScript}
-              onOpenGoogleDocsExport={(scriptId) => {
-                setDocsSelectedScriptId(scriptId);
-                navigateTab('library', { libraryTab: 'docs' });
-              }}
-              activeStyle={activeStyle}
-              isGeneratingQuick={isGeneratingQuick}
-              ultraEcoMode={ultraEcoMode}
-              carouselDecks={carouselDecks}
-              onOpenCarousel={(deckId) => {
-                setActiveCarouselDeckId(deckId);
-                persistWorkspaceDebounced({ activeCarouselDeckId: deckId });
-                navigateTab('carousels', { carouselMode: 'photo-designer' });
-              }}
-              onAdvanceCarouselStage={handleAdvanceCarouselStage}
-              onStartFilmingMode={(scriptId) => setFilmingScriptId(scriptId)}
-              onRepurposeToCarousel={handleRepurposeScriptToCarousel}
-              isRepurposingToCarousel={isRepurposingToCarousel}
-              onReviseScript={handleReviseScript}
-              isRevisingScript={isRevisingScript}
-              performanceContext={performanceInsights.promptDigest}
-              consistencyStats={consistencyStats}
-              productionSettings={productionSettings}
-              onUpdateProductionSettings={handleUpdateProductionSettings}
-              onOpenSettings={() => setSettingsModalOpen(true)}
-              scriptLearnings={scriptLearnings}
-              onAnalyzeScriptPerformance={handleAnalyzeScriptPerformance}
-              isAnalyzingScriptPerformance={isAnalyzingScriptPerformance}
-              scriptAnalysisError={scriptAnalysisError}
-              onToggleArchiveScript={handleToggleArchiveScript}
-              onOpenStoryboardForScript={handleOpenStoryboardForScript}
-              mobileScreen={studioMobileScreen}
-              onChangeMobileScreen={(nextScreen) => {
-                if (nextScreen === 'editor') {
-                  navigateToLocation({ tab: 'studio', subView: 'editor' });
-                } else {
-                  navigateToLocation({ tab: 'studio', subView: 'overview' });
-                }
-              }}
-              viewMode={studioViewMode}
-              onChangeViewMode={(nextMode) => {
-                navigateToLocation({
-                  tab: 'studio',
-                  subView: nextMode === 'pipeline' ? 'pipeline' : studioMobileScreen,
-                });
-              }}
-              autoDocSyncEnabled={autoDocSyncEnabled}
-              hasGoogleDocsToken={Boolean(accessToken)}
-              docSyncingScriptIds={docSyncingIds}
-              docSyncErrorMap={docSyncErrorMap}
-              onManualSyncScriptDoc={handleRequestManualSyncScriptDoc}
-              onToggleScriptAutoDocSync={handleToggleScriptAutoDocSync}
-              viralFormulaBias={viralFormula.promptBiasText}
-              onLoadMultipliedCarousel={handleLoadMultipliedCarousel}
-              onTriggerScriptNextMoveChip={handleTriggerNextMoveChip}
-            />
-          </div>
-        )}
-
-        {activeTab === 'storyboard' && (
+        {/* ============================================================
+            03 STUDIO · AI AGENT BOARD
+            ============================================================ */}
+        {activeSection === 'studio' && activeSubTabs.studio === 'ai-agent' && (
           <div
-            key="tab-storyboard"
-            className="animate-view-enter flex-1 min-h-0 flex flex-col overflow-hidden"
-          >
-            <StoryboardStudioView
-              boards={productionBoards}
-              activeBoardId={activeBoardId}
-              scripts={savedScripts}
-              ultraEcoMode={ultraEcoMode}
-              onSelectBoard={(id) => {
-                setActiveBoardId(id);
-                const bd = productionBoards.find((b) => b.id === id);
-                if (bd) recordResumeActivity('storyboard', bd.title || 'Production Board', 'Continue Storyboard', bd.id);
-              }}
-              onSaveBoard={handleSaveProductionBoard}
-              onDeleteBoard={handleDeleteProductionBoard}
-              onCreateBlankBoard={handleCreateBlankBoard}
-              onGenerateBoardFromScript={handleGenerateBoardFromScript}
-              onOpenLinkedScript={(scriptId) => {
-                if (savedScripts.some((s) => s.id === scriptId)) {
-                  handleSelectScript(scriptId, true);
-                }
-                navigateTab('studio', { studioScreen: 'editor' });
-              }}
-              onOpenSceneDirector={() => navigateTab('scenes')}
-            />
-          </div>
-        )}
-
-        {activeTab === 'aiboard' && (
-          <div
-            key="tab-aiboard"
+            key="studio-ai-agent"
             data-tour="strategy-board"
             className="animate-view-enter flex-1 min-h-0 flex flex-col overflow-hidden"
           >
@@ -10701,9 +11480,179 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'carousels' && (
+        {/* ============================================================
+            03 STUDIO · SCRIPT STUDIO (+ BRAINSTORM & STORYBOARD)
+            ============================================================ */}
+        {activeSection === 'studio' && activeSubTabs.studio === 'scripts' && (
           <div
-            key="tab-carousels"
+            key={`studio-scripts-${studioScriptsMode}`}
+            data-tour="script-studio"
+            className={`animate-view-enter ${
+              studioScriptsMode === 'storyboard'
+                ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
+                : ''
+            }`}
+          >
+            <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-1 flex items-center gap-1.5 overflow-x-auto scrollbar-none shrink-0">
+              {(
+                [
+                  { id: 'scripts', label: 'Script Editor' },
+                  { id: 'brainstorm', label: 'Brainstorm' },
+                  { id: 'storyboard', label: 'Storyboard' },
+                ] as const
+              ).map((item) => {
+                const active = studioScriptsMode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setStudioScriptsMode(item.id)}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-semibold'
+                        : 'bg-[#111419] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {studioScriptsMode === 'brainstorm' ? (
+              <BrainstormView
+                creatorProfile={creatorProfile}
+                activeStyle={activeStyle}
+                styleProfiles={styleProfiles}
+                onSelectStyle={handleSelectStyleProfile}
+                savedScripts={savedScripts}
+                referenceScripts={effectiveVaultScripts}
+                ideaNotes={ideaNotes}
+                sceneLocations={sceneLocations}
+                session={currentSession}
+                onUpdateSession={handleUpdateSession}
+                pastSessions={brainstormHistory}
+                onLoadPastSession={(s) => setCurrentSession(s)}
+                onResetSession={() =>
+                  setCurrentSession(createInitialSession(creatorProfile?.niche))
+                }
+                onDraftScriptFromIdea={handleDraftScriptFromIdea}
+                onSaveNote={(payload) => handleCreateIdeaNote({ ...payload, remindAt: null })}
+                onOpenScenesTab={() => navigateTab('aiboard')}
+                draftingIdeaId={draftingIdeaId}
+                ultraEcoMode={ultraEcoMode}
+                seriesModeEnabled={productionSettings.seriesModeEnabled}
+                performanceContext={performanceInsights.promptDigest}
+                performanceWinsCount={performanceInsights.totalLogged}
+              />
+            ) : studioScriptsMode === 'storyboard' ? (
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                <StoryboardStudioView
+                  boards={productionBoards}
+                  activeBoardId={activeBoardId}
+                  scripts={savedScripts}
+                  ultraEcoMode={ultraEcoMode}
+                  onSelectBoard={(id) => {
+                    setActiveBoardId(id);
+                    const bd = productionBoards.find((b) => b.id === id);
+                    if (bd) {
+                      recordResumeActivity(
+                        'storyboard',
+                        bd.title || 'Production Board',
+                        'Continue Storyboard',
+                        bd.id
+                      );
+                    }
+                  }}
+                  onSaveBoard={handleSaveProductionBoard}
+                  onDeleteBoard={handleDeleteProductionBoard}
+                  onCreateBlankBoard={handleCreateBlankBoard}
+                  onGenerateBoardFromScript={handleGenerateBoardFromScript}
+                  onOpenLinkedScript={(scriptId) => {
+                    if (savedScripts.some((s) => s.id === scriptId)) {
+                      handleSelectScript(scriptId, true);
+                    }
+                    setStudioScriptsMode('scripts');
+                    navigateTab('studio', { studioScreen: 'editor' });
+                  }}
+                  onOpenSceneDirector={() => navigateTab('aiboard')}
+                />
+              </div>
+            ) : (
+              <ScriptStudioView
+                scripts={savedScripts}
+                activeScriptId={activeScriptId}
+                onSelectScript={(id) => handleSelectScript(id, true)}
+                onUpdateScript={handleUpdateScript}
+                onCreateBlankScript={handleCreateBlankScript}
+                onDeleteScript={handleDeleteScript}
+                onQuickGenerateScript={handleQuickGenerateScript}
+                onOpenGoogleDocsExport={(scriptId) => {
+                  setDocsSelectedScriptId(scriptId);
+                  navigateTab('library', { libraryTab: 'docs' });
+                }}
+                activeStyle={activeStyle}
+                isGeneratingQuick={isGeneratingQuick}
+                ultraEcoMode={ultraEcoMode}
+                carouselDecks={carouselDecks}
+                onOpenCarousel={(deckId) => {
+                  setActiveCarouselDeckId(deckId);
+                  persistWorkspaceDebounced({ activeCarouselDeckId: deckId });
+                  navigateTab('carousels', { carouselMode: 'photo-designer' });
+                }}
+                onAdvanceCarouselStage={handleAdvanceCarouselStage}
+                onStartFilmingMode={(scriptId) => setFilmingScriptId(scriptId)}
+                onRepurposeToCarousel={handleRepurposeScriptToCarousel}
+                isRepurposingToCarousel={isRepurposingToCarousel}
+                onReviseScript={handleReviseScript}
+                isRevisingScript={isRevisingScript}
+                performanceContext={performanceInsights.promptDigest}
+                consistencyStats={consistencyStats}
+                productionSettings={productionSettings}
+                onUpdateProductionSettings={handleUpdateProductionSettings}
+                onOpenSettings={() => setSettingsModalOpen(true)}
+                scriptLearnings={scriptLearnings}
+                onAnalyzeScriptPerformance={handleAnalyzeScriptPerformance}
+                isAnalyzingScriptPerformance={isAnalyzingScriptPerformance}
+                scriptAnalysisError={scriptAnalysisError}
+                onToggleArchiveScript={handleToggleArchiveScript}
+                onOpenStoryboardForScript={handleOpenStoryboardForScript}
+                mobileScreen={studioMobileScreen}
+                onChangeMobileScreen={(nextScreen) => {
+                  if (nextScreen === 'editor') {
+                    navigateToLocation({ tab: 'studio', subView: 'editor' });
+                  } else {
+                    navigateToLocation({ tab: 'studio', subView: 'overview' });
+                  }
+                }}
+                viewMode={studioViewMode}
+                onChangeViewMode={(nextMode) => {
+                  navigateToLocation({
+                    tab: 'studio',
+                    subView: nextMode === 'pipeline' ? 'pipeline' : studioMobileScreen,
+                  });
+                }}
+                autoDocSyncEnabled={autoDocSyncEnabled}
+                hasGoogleDocsToken={Boolean(accessToken)}
+                docSyncingScriptIds={docSyncingIds}
+                docSyncErrorMap={docSyncErrorMap}
+                onManualSyncScriptDoc={handleRequestManualSyncScriptDoc}
+                onToggleScriptAutoDocSync={handleToggleScriptAutoDocSync}
+                viralFormulaBias={viralFormula.promptBiasText}
+                onLoadMultipliedCarousel={handleLoadMultipliedCarousel}
+                onTriggerScriptNextMoveChip={handleTriggerNextMoveChip}
+                onAddToPipeline={handleAddScriptToPipeline}
+              />
+            )}
+          </div>
+        )}
+
+        {/* ============================================================
+            03 STUDIO · CAROUSELS
+            ============================================================ */}
+        {activeSection === 'studio' && activeSubTabs.studio === 'carousels' && (
+          <div
+            key="studio-carousels"
             className={`animate-view-enter ${
               carouselWorkspaceMode === 'photo-designer'
                 ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
@@ -10745,482 +11694,221 @@ export default function App() {
               autoImageSyncEnabled={autoImageSyncEnabled}
               carouselFavorites={carouselFavorites}
               onToggleCarouselFavorite={handleToggleCarouselFavorite}
+              onAddToPipeline={handleAddCarouselToPipeline}
             />
           </div>
         )}
 
-        {activeTab === 'analyzer' && (
-          <div
-            key="tab-analyzer"
-            className={`animate-view-enter ${
-              analyzerMode === 'video'
-                ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
-                : ''
-            }`}
-          >
-            <VideoAnalyzerView
-              selectedFile={analyzerFile}
-              previewUrl={analyzerPreviewUrl}
-              linkMetadata={analyzerLinkMeta}
-              videoMetadata={analyzerVideoMeta}
-              highDetail={analyzerHighDetail}
-              onHighDetailChange={setAnalyzerHighDetail}
-              brandNotes={analyzerBrandNotes}
-              targetSeconds={analyzerTargetSeconds}
-              jobState={analyzerJob}
-              analysis={analyzerResult}
-              savedAnalyses={savedAnalyses}
-              onSelectSavedAnalysis={(item) => setAnalyzerResult(item)}
-              error={analyzerError}
-              onFilePicked={(file) => {
-                setAnalyzerLinkMeta(null);
-                handleAnalyzerFilePicked(file);
-              }}
-              onClearFile={handleAnalyzerClearFile}
-              onBrandNotesChange={setAnalyzerBrandNotes}
-              onTargetSecondsChange={setAnalyzerTargetSeconds}
-              onStartAnalysis={handleStartVideoAnalysis}
-              onAnalyzeFromLink={handleAnalyzeVideoFromLink}
-              onDraftFromIdea={handleDraftScriptFromAnalyzer}
-              onSendIdeaToBrainstorm={(idea, targetSec) =>
-                handleSendTextToBrainstorm(
-                  `${idea.title} — ${idea.subtitle}\nContrarian Hook: ${idea.contrarianAngle}\nVisual Proof: ${idea.visualHookConcept}\nSecret Sauce: ${idea.secretSauceTwist}`,
-                  targetSec
-                )
-              }
-              draftingIdeaId={draftingIdeaId}
-              scripts={savedScripts}
-              scriptLearnings={scriptLearnings}
-              isAnalyzingScriptPerformance={isAnalyzingScriptPerformance}
-              scriptAnalysisError={scriptAnalysisError}
-              ultraEcoMode={ultraEcoMode}
-              onAnalyzeScriptPerformance={handleAnalyzeScriptPerformance}
-              onToggleScriptLearningActive={handleToggleScriptLearningActive}
-              onDeleteScriptLearning={handleDeleteScriptLearning}
-              analyzerMode={analyzerMode}
-              onChangeAnalyzerMode={setAnalyzerMode}
-              onClonePacingToStoryboard={handleClonePacingToStoryboard}
-              onClonePacingToScript={handleClonePacingToScript}
-              aiBoards={aiBoards
-                .filter((b) => !b.deletedAt && !b.archived)
-                .map((b) => ({
-                  id: b.id,
-                  title: b.title,
-                  groups: b.groups.map((g) => ({ id: g.id, title: g.title })),
-                }))}
-              activeAiBoardId={activeAiBoardId}
-              onTransferToBoard={handleTransferAnalyzerToBoard}
-              onTransferToNotes={handleTransferAnalyzerToNotes}
-              onTransferToCopilot={handleTransferAnalyzerToCopilot}
-              onUpdateAnalysis={handleUpdateAnalyzerResult}
-              onImportBlueprintToBoard={handleImportBlueprintToBoard}
-              onSendBlueprintToFilmingMode={(analysis, orderMode) => {
-                setFilmingScriptId(null);
-                setFilmingBlueprintOrderMode(orderMode);
-                setFilmingVisualBlueprint(normalizeVisualBlueprintResult(analysis));
-              }}
-              creatorCameraGear={productionSettings.cameraGear}
-              onTriggerBlueprintNextMoveChip={handleTriggerNextMoveChip}
-            />
-          </div>
-        )}
-
-        {activeTab === 'sound' && (
-          <SoundLabView
-            savedScripts={savedScripts}
-            tracks={musicTracks}
-            onTrackGenerated={handleTrackGenerated}
-          />
-        )}
-
-        {(activeTab === 'vault' || activeTab === 'library') && (
-          <div
-            key={`tab-vault-${activeTab === 'library' ? librarySubTab : 'reels'}`}
-            data-tour="reference-vault"
-          >
-            <SavedVaultHooksView
-              initialTab={activeTab === 'library' ? librarySubTab : undefined}
-              user={googleUser}
-              accessToken={accessToken}
-              isSigningIn={isSigningIn}
-              authError={authError}
-              onSignIn={() => handleGoogleSignIn(true)}
-              onSignOut={handleGoogleSignOut}
-              defaultNicheLabel={
-                creatorProfile?.radarProfile?.nicheLabel ||
-                creatorProfile?.aiContext?.nicheLabel ||
-                creatorProfile?.niche ||
-                ''
-              }
-              savedScripts={savedScripts}
-              referenceScripts={effectiveVaultScripts}
-              styleProfiles={styleProfiles}
-              activeStyleId={activeStyleId}
-              activeStyle={activeStyle}
-              carouselDecks={carouselDecks}
-              aiBoards={aiBoards}
-              activeAiBoardId={activeAiBoardId}
-              docsSelectedScriptId={docsSelectedScriptId}
-              onSelectDocsScriptId={setDocsSelectedScriptId}
-              exportHistory={exportHistory}
-              onRecordExport={handleRecordExport}
-              onSelectStyle={handleSelectStyleProfile}
-              onAddStyleProfile={handleAddStyleProfile}
-              onCloneToStudio={handleCloneReferenceToStudio}
-              onBrainstormFromReference={handleBrainstormFromReference}
-              examplePackLoaded={examplePackLoaded}
-              onLoadExamplePack={handleLoadExamplePack}
-              ultraEcoMode={ultraEcoMode}
-              seriesModeEnabled={productionSettings.seriesModeEnabled}
-              cameraGear={productionSettings.cameraGear || ''}
-              nicheSummary={creatorProfile?.aiContext?.nicheLabel || ''}
-              quickPickSubjects={((): QuickPickSubjectChip[] => {
-                const chips: QuickPickSubjectChip[] = [];
-                for (const s of savedScripts.slice(0, 2)) {
-                  chips.push({
-                    id: `script-${s.id}`,
-                    label: `Script: ${s.title.slice(0, 32)}`,
-                    subject: `${s.title} — ${s.goal || s.timeline?.[0]?.spokenScript || ''}`.trim(),
-                    sourceType: 'script',
-                    productionFormat: s.productionFormat,
-                  });
-                }
-                const currentBoard =
-                  aiBoards.find((b) => b.id === activeAiBoardId) || aiBoards[0];
-                if (currentBoard) {
-                  for (const n of currentBoard.nodes) {
-                    if (n.kind === 'visual-blueprint' && n.visualBlueprintData) {
-                      chips.push({
-                        id: `bp-${n.id}`,
-                        label: `Blueprint: ${n.visualBlueprintData.videoTitle.slice(0, 28)}`,
-                        subject:
-                          n.visualBlueprintData.remixedConcept ||
-                          n.visualBlueprintData.videoTitle,
-                        sourceType: 'blueprint',
-                        productionFormat: 'cinematic_visual',
-                      });
-                    } else if (n.kind === 'note' && n.title) {
-                      chips.push({
-                        id: `note-${n.id}`,
-                        label: `Note: ${n.title.slice(0, 28)}`,
-                        subject: `${n.title}: ${(n.content || '').slice(0, 100)}`.trim(),
-                        sourceType: 'note',
-                      });
-                    }
-                    if (chips.length >= 5) break;
-                  }
-                }
-                return chips;
-              })()}
-              onDissectReelIntoScript={handleDissectGlobalReelIntoScript}
-              onSendReelToVideoAnalyzer={handleSendReelToVideoAnalyzer}
-              onSendReelToBoardAgent={handleSendReelToBoardAgent}
-              onAddReelToBoard={handleAddReelToBoard}
-              onSendHookToBoard={(payload) => {
-                setPendingBoardImport({
-                  sourceLabel: 'Hook Bank (210+)',
-                  defaultBoardTitle: payload.title,
-                  nodeSpec: {
-                    kind: 'note',
-                    title: payload.title,
-                    content: payload.content,
-                    highlights: [payload.categoryTag],
-                    width: 320,
-                    height: 220,
-                    accentColor: '#E89D3C',
-                    edgeLabel: 'Adapted Hook',
-                  },
-                });
-              }}
-              onOpenHookInStudio={({
-                subject,
-                variation,
-                sourceTemplate,
-                category,
-                productionFormat,
-              }) => {
-                const isSilent = productionFormat === 'cinematic_visual';
-                const readyPayload: ReadyProjectPayload = {
-                  hasValidDeliverable: true,
-                  title: `${subject.slice(0, 48)} (${variation.style})`,
-                  productionFormat,
-                  platforms: ['instagram', 'tiktok', 'youtube'],
-                  summaryLine: `Adapted from Vault Hook Bank (${category}): ${sourceTemplate}`,
-                  audioDirection: variation.audioCue,
-                  totalDurationSec: 20,
-                  cameraGearUsed:
-                    productionSettings.cameraGear ||
-                    '35mm f/1.8 prime · 24fps · 1/50 shutter · single side-key + negative fill',
-                  captionOrNotes: variation.hookText,
-                  items: [
-                    {
-                      id: 'hook-beat-1',
-                      timecode: '0:00–0:03',
-                      label: 'Beat 1 · Hook (0–3s)',
-                      cameraFraming: 'Tight high-contrast opening frame · 35mm f/1.8',
-                      actionLighting: '45° directional key light + deep negative fill',
-                      visual: variation.visualDirection,
-                      spokenOrVoiceover: isSilent ? '' : variation.hookText,
-                      onScreenText: variation.onScreenText,
-                      audioCue: variation.audioCue,
-                      notes: variation.whyItWorks,
-                    },
-                    {
-                      id: 'hook-beat-2',
-                      timecode: '0:03–0:12',
-                      label: 'Beat 2 · Visual Proof & Execution (3–12s)',
-                      cameraFraming: 'Medium 3/4 tracking or locked tripod angle',
-                      actionLighting: 'Maintain consistent shadow side toward the lens',
-                      visual: `Medium-wide three-quarter angle demonstrating ${subject} in continuous motion.`,
-                      spokenOrVoiceover: isSilent
-                        ? ''
-                        : `Here is how the setup locks in for ${subject} step by step.`,
-                      onScreenText: subject.slice(0, 36).toUpperCase(),
-                      audioCue: 'Rhythmic foley transitions synced to cuts',
-                      notes: 'Core proof sequence',
-                    },
-                    {
-                      id: 'hook-beat-3',
-                      timecode: '0:12–0:20',
-                      label: 'Beat 3 · Payoff & Resolution (12–20s)',
-                      cameraFraming: 'Hero composition with foreground depth',
-                      actionLighting: 'Sculpted practical rim + key balance',
-                      visual: `Side-by-side or final hero payoff shot of ${subject}.`,
-                      spokenOrVoiceover: isSilent
-                        ? ''
-                        : 'Compare the starting frame with the final sculpted result.',
-                      onScreenText: 'BEFORE → AFTER',
-                      audioCue: 'Resonant low sub-bass hit + room tone tail',
-                      notes: 'Final payoff & save trigger',
-                    },
-                  ],
-                };
-
-                void handleCreateScriptFromAiBoard(
-                  readyPayload.title,
-                  variation.hookText,
-                  {
-                    readyProject: readyPayload,
-                    productionFormat,
-                    cameraGear: productionSettings.cameraGear,
-                  }
-                );
-              }}
-              onOpenSettingsIntegrations={() => setSettingsModalOpen(true)}
-              onNotify={showBoardImportToast}
-              onSendDmConceptToBoard={({ concept, sourceUrl, senderNote, whyItWorked }) => {
-                const beatsLines = concept.beats
-                  .map(
-                    (b: {
-                      timing: string;
-                      label: string;
-                      visualDirection: string;
-                      audioOrDialogue: string;
-                      onScreenText?: string;
-                    }) =>
-                      `- [${b.timing}] ${b.label}: ${b.visualDirection} | Audio: ${b.audioOrDialogue}${
-                        b.onScreenText ? ` | Text: "${b.onScreenText}"` : ''
-                      }`
-                  )
-                  .join('\n');
-
-                const noteBody = [
-                  `FORMAT: ${concept.productionFormat}`,
-                  `HOOK: ${concept.hook}`,
-                  `ANGLE: ${concept.angleSummary}`,
-                  senderNote ? `DM NOTE: ${senderNote}` : '',
-                  whyItWorked ? `WHY SOURCE WORKED: ${whyItWorked}` : '',
-                  sourceUrl ? `SOURCE REEL: ${sourceUrl}` : '',
-                  '',
-                  'SHOOT-READY BEATS:',
-                  beatsLines,
-                ]
-                  .filter(Boolean)
-                  .join('\n');
-
-                setPendingBoardImport({
-                  sourceLabel: 'Instagram DM Inbox',
-                  defaultBoardTitle: concept.title,
-                  nodeSpec: {
-                    kind: 'note',
-                    title: concept.title,
-                    content: noteBody,
-                    highlights: ['DM Inbox', concept.productionFormat],
-                    width: 320,
-                    height: 260,
-                    accentColor: '#E89D3C',
-                    edgeLabel: 'DM Concept',
-                  },
-                });
-              }}
-              onOpenDmConceptInStudio={({ concept, senderNote, whyItWorked }) => {
-                const isSilent = concept.productionFormat === 'cinematic_visual';
-                const readyPayload: ReadyProjectPayload = {
-                  hasValidDeliverable: true,
-                  title: concept.title,
-                  productionFormat: concept.productionFormat,
-                  platforms: ['instagram', 'tiktok', 'youtube'],
-                  summaryLine: concept.angleSummary,
-                  audioDirection:
-                    concept.beats[0]?.audioOrDialogue ||
-                    (isSilent
-                      ? 'Foley + tactile sound design (zero spoken dialogue)'
-                      : 'Crisp spoken delivery'),
-                  totalDurationSec: Math.max(12, concept.beats.length * 5),
-                  cameraGearUsed:
-                    productionSettings.cameraGear ||
-                    '35mm f/1.8 prime · 24fps · 1/50 shutter · directional key + negative fill',
-                  captionOrNotes: [
-                    concept.hook,
-                    senderNote ? `Sender Note: ${senderNote}` : '',
-                    whyItWorked ? `Reference Mechanic: ${whyItWorked}` : '',
-                  ]
-                    .filter(Boolean)
-                    .join('\n\n'),
-                  items: concept.beats.map(
-                    (
-                      b: {
-                        id?: string;
-                        timing?: string;
-                        label?: string;
-                        visualDirection: string;
-                        audioOrDialogue: string;
-                        onScreenText?: string;
-                      },
-                      idx: number
-                    ) => ({
-                      id: b.id || `dm-beat-${idx + 1}`,
-                      timecode: b.timing || `0:0${idx * 4}–0:0${(idx + 1) * 4}`,
-                      label: b.label || `Beat ${idx + 1}`,
-                      cameraFraming:
-                        idx === 0
-                          ? 'Tight pattern-interrupt frame · 35mm f/1.8'
-                          : 'Intentional medium/wide angle',
-                      actionLighting: 'High-contrast directional key + negative fill',
-                      visual: b.visualDirection,
-                      spokenOrVoiceover: isSilent ? '' : b.audioOrDialogue,
-                      onScreenText: b.onScreenText || '',
-                      audioCue: isSilent
-                        ? b.audioOrDialogue
-                        : 'Clean vocal pocket + subtle transition foley',
-                      notes: idx === 0 ? concept.hook : concept.angleSummary,
-                    })
-                  ),
-                };
-
-                void handleCreateScriptFromAiBoard(concept.title, concept.hook, {
-                  readyProject: readyPayload,
-                  productionFormat: concept.productionFormat,
-                  cameraGear: productionSettings.cameraGear,
-                });
-              }}
-              onUpdateCreatorMemory={handleUpdateCreatorMemory}
-              onOpenAutoCreatedBoard={(autoBoard) => {
-                const exists = aiBoards.some((b) => b.id === autoBoard.id);
-                if (!exists) {
-                  handleCreateAiBoard(autoBoard);
-                } else {
-                  setActiveAiBoardId(autoBoard.id);
-                }
-                setAiBoardSection('canvas');
-                navigateTab('aiboard');
-                showBoardImportToast(
-                  `Opened Auto-Created 3-Zone Strategy Board: "${autoBoard.title}"`
-                );
-              }}
-              onOpenScript={(scriptId) => {
-                handleSelectScript(scriptId, true);
-                navigateTab('studio', { studioScreen: 'editor' });
-              }}
-              onStartFilmingScript={(scriptId) => {
-                handleSelectScript(scriptId);
-                setFilmingScriptId(scriptId);
-              }}
-              onAdvanceScriptStage={(script, nextStage) =>
-                handleUpdateScript({
-                  ...script,
-                  productionStage: nextStage,
-                  updatedAt: new Date().toISOString(),
-                })
-              }
-              onOpenCarousel={(deckId) => {
-                setActiveCarouselDeckId(deckId);
-                persistWorkspaceDebounced({ activeCarouselDeckId: deckId });
-                navigateTab('carousels', { carouselMode: 'photo-designer' });
-              }}
-              onAdvanceCarouselStage={handleAdvanceCarouselStage}
-              onLinkScriptDoc={handleLinkScriptDoc}
-              autoDocSyncEnabled={autoDocSyncEnabled}
-              onRequestToggleAutoDocSync={handleRequestToggleAutoDocSync}
-              pendingAutoDocQueueCount={pendingAutoDocQueue.length}
-              onSyncPendingDocsNow={handleSyncPendingDocsNow}
-              isAutoSyncingDocs={isAutoSyncingDocs}
-              onManualSyncSingleScript={async (scriptId) =>
-                handleRequestManualSyncScriptDoc(scriptId)
-              }
-              docSyncingScriptIds={docSyncingIds}
-              docSyncErrorMap={docSyncErrorMap}
-            />
-          </div>
-        )}
-      </div>
-
-      {activeTab !== 'storyboard' &&
-        activeTab !== 'aiboard' &&
-        activeTab !== 'scenes' &&
-        !(activeTab === 'carousels' && carouselWorkspaceMode === 'photo-designer') &&
-        !(activeTab === 'analyzer' && analyzerMode === 'video') && (
-          <footer className="border-t border-[#222B35] bg-[#13181E] mt-12">
-            <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 sm:pr-44 lg:pr-44 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#8D99A6]">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-display text-sm font-bold tracking-[0.03em] text-[#F3F5F7]">
-                  YouTu<span className="text-[#E89D3C]">Max</span>
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {creatorProfile?.niche
-                    ? `${creatorProfile.niche} · AI Content OS`
-                    : 'AI Instagram Growth & Content Operating System'}
-                </span>
-                {creatorProfile?.instagramHandle && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-[#38B27A] font-mono">
-                      @{creatorProfile.instagramHandle.replace(/^@/, '')}
-                    </span>
-                  </>
-                )}
-              </div>
-              <span className="font-mono tabular-nums">
-                {effectiveVaultScripts.length} reference blueprints · {savedScripts.length}{' '}
-                {savedScripts.length === 1 ? 'saved draft' : 'saved drafts'} · {ideaNotes.length}{' '}
-                {ideaNotes.length === 1 ? 'idea note' : 'idea notes'}
-              </span>
+        {/* ============================================================
+            04 PIPELINE · SHOOT BOARD & TIMELINE / CALENDAR
+            ============================================================ */}
+        {activeSection === 'pipeline' && (
+          <div key={`pipeline-${pipelineMode}`} className="animate-view-enter">
+            <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-1 flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+              <button
+                type="button"
+                data-testid="pipeline-mode-board"
+                onClick={() => setPipelineMode('shoot-board')}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  pipelineMode === 'shoot-board'
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-semibold'
+                    : 'bg-[#111419] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
+                }`}
+              >
+                Shoot Board
+              </button>
+              <button
+                type="button"
+                data-testid="pipeline-mode-timeline"
+                onClick={() => setPipelineMode('timeline')}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  pipelineMode === 'timeline'
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-semibold'
+                    : 'bg-[#111419] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
+                }`}
+              >
+                Timeline &amp; Calendar
+              </button>
             </div>
-          </footer>
+
+            {pipelineMode === 'shoot-board' ? (
+              <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-4">
+                <PipelineBoardSection
+                  scripts={savedScripts.filter((s) => !s.archived)}
+                  carouselDecks={carouselDecks}
+                  seriesModeEnabled={productionSettings.seriesModeEnabled}
+                  onOpenScript={(scriptId) => {
+                    handleSelectScript(scriptId, true);
+                    navigateTab('studio', { studioScreen: 'editor' });
+                  }}
+                  onStartFilmingScript={(scriptId) => {
+                    handleSelectScript(scriptId);
+                    setFilmingScriptId(scriptId);
+                  }}
+                  onAdvanceScriptStage={(script, nextStage) =>
+                    handleUpdateScript({
+                      ...script,
+                      productionStage: nextStage,
+                      updatedAt: new Date().toISOString(),
+                    })
+                  }
+                  onOpenCarousel={(deckId) => {
+                    setActiveCarouselDeckId(deckId);
+                    persistWorkspaceDebounced({ activeCarouselDeckId: deckId });
+                    navigateTab('carousels', { carouselMode: 'photo-designer' });
+                  }}
+                  onAdvanceCarouselStage={handleAdvanceCarouselStage}
+                />
+              </div>
+            ) : (
+              <HomeDashboardView
+                notes={ideaNotes}
+                scripts={savedScripts}
+                learnings={scriptLearnings}
+                calendarTasks={calendarTasks}
+                lastActivity={lastActivity}
+                nowMs={reminderNowMs}
+                weekStreak={consistencyStats.weekStreak}
+                sprintsThisWeek={consistencyStats.sprintsThisWeek}
+                productionSettings={productionSettings}
+                focusedDateKey={homeFocusedDateKey}
+                onConsumeFocusedDateKey={() => setHomeFocusedDateKey(null)}
+                onUpdateProductionSettings={handleUpdateProductionSettings}
+                onOpenSettings={() => setSettingsModalOpen(true)}
+                onCreateCalendarTask={handleCreateCalendarTask}
+                onUpdateCalendarTask={handleUpdateCalendarTask}
+                onDeleteCalendarTask={handleDeleteCalendarTask}
+                onCreateNote={handleCreateIdeaNote}
+                onUpdateNote={handleUpdateIdeaNote}
+                onDeleteNote={handleDeleteIdeaNote}
+                onSendNoteToBrainstorm={handleSendNoteToBrainstorm}
+                onSendNoteToCarousel={handleSendNoteToCarousel}
+                onOpenNotesTab={() => handleSelectWorkspaceSubTab('vault', 'quick-notes')}
+                onOpenBrainstorm={() => navigateTab('brainstorm')}
+                onOpenScript={(scriptId) => {
+                  handleSelectScript(scriptId, true);
+                  navigateTab('studio', { studioScreen: 'editor' });
+                }}
+                onStartFilmingScript={(scriptId) => {
+                  handleSelectScript(scriptId);
+                  setFilmingScriptId(scriptId);
+                }}
+                onResumeActivity={handleResumeActivity}
+                onCompleteSprint={handleCompleteFocusSprint}
+                onOpenViralFormulaLab={() => {
+                  setAnalyzerMode('script-learning');
+                  navigateTab('analyzer');
+                }}
+                igPulseState={igPulseState}
+                isSyncingIgPulse={isSyncingIgPulse}
+                igPulseError={igPulseError}
+                onChangeIgPulseUrl={handleChangeIgPulseUrl}
+                onToggleIgPulseAutoSync={handleToggleIgPulseAutoSync}
+                onChangeIgPulseTimelineWindow={handleChangeIgPulseTimelineWindow}
+                onSyncIgPulseNow={handleSyncInstagramPulse}
+                onScheduleIgPulseReminder={handleScheduleIgPulseReminder}
+                onScheduleAllIgPulseReminders={handleScheduleAllIgPulseReminders}
+                onDropIgPulseSuggestion={handleDropIgPulseSuggestion}
+                onDropAllIgPulseSuggestions={handleDropAllIgPulseSuggestions}
+                onUpdateIgPostVerifiedViews={handleUpdateIgPostVerifiedViews}
+                onApplyBulkVerifiedViews={handleApplyBulkVerifiedIgViews}
+                onOpenAiBoardTab={() => navigateTab('aiboard')}
+                creatorProfile={creatorProfile}
+                onStartQuickAction={handleStartQuickAction}
+                onNavigatePipelineStage={handleNavigatePipelineStage}
+                onStartProductTour={() => {
+                  navigateTab('videoradar');
+                  setProductTourOpen(true);
+                }}
+                onRecalibrateProfile={() => setOnboardingForceOpen(true)}
+                onTriggerPulseOutlierAction={handleTriggerNextMoveChip}
+                savedAnalyses={savedAnalyses}
+                ultraEcoMode={ultraEcoMode}
+                onAttachReelContextAndDissect={handleAttachReelContextAndDissect}
+                onDissectReelIntoScript={handleDissectGlobalReelIntoScript}
+                onSendReelToVideoAnalyzer={handleSendReelToVideoAnalyzer}
+                onSendReelToBoardAgent={handleSendReelToBoardAgent}
+                focusedTimelineTab={focusedTimelineTab}
+                onConsumeFocusedTimelineTab={() => setFocusedTimelineTab(null)}
+                onOpenReelByShortcode={() => navigateTab('videoradar')}
+              />
+            )}
+          </div>
         )}
 
-      {/* Global Zero-Friction Quick Note Trigger */}
-      {activeTab !== 'notes' &&
-        activeTab !== 'home' &&
-        activeTab !== 'schedule' &&
-        activeTab !== 'storyboard' &&
-        activeTab !== 'aiboard' &&
-        !(activeTab === 'carousels' && carouselWorkspaceMode === 'photo-designer') &&
-        !(activeTab === 'analyzer' && analyzerMode === 'video') && (
-          <button
-            type="button"
-            onClick={() => setQuickNoteOpen(true)}
-            aria-label="Quick Note"
-            title="Quick Idea Capture"
-            className={`fixed bottom-5 ${LAYER_CLASS.APP_CHROME} inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#0B0E11] bg-[#E89D3C] hover:bg-[#F3AA4D] rounded-[8px] shadow-lg transition-all cursor-pointer whitespace-nowrap ${
-              mrCopilotOpen ? 'right-4 sm:right-6 lg:right-[456px]' : 'right-4 sm:right-6'
-            }`}
-          >
-            <Plus className="w-4 h-4" />
-            <span>Quick Note</span>
-          </button>
+        {/* ============================================================
+            CREATOR DNA · PROFILE, PLAN & USAGE, SYSTEM STATUS
+            ============================================================ */}
+        {activeSection === 'dna' && activeSubTabs.dna === 'profile' && (
+          <div key="dna-profile" className="animate-view-enter">
+            <ProfileVoiceDnaView
+              user={googleUser}
+              isGuestSession={isGuestActive}
+              isSigningIn={isSigningIn}
+              onSignIn={() => handleGoogleSignIn(false)}
+              onSignOut={handleGoogleSignOut}
+              onExitGuest={() => handleExitGuestMode('manual')}
+              creatorProfile={creatorProfile}
+              activeBrand={
+                aiBoardBrands.find((b) => b.id === activeAiBrandId) || aiBoardBrands[0]
+              }
+              onSaveBrandIdentity={handleSaveBrandIdentity}
+              voiceDna={voiceDna}
+              onUpdateVoiceDna={handleUpdateVoiceDna}
+              creatorMemory={creatorMemory}
+              onUpdateCreatorMemory={handleUpdateCreatorMemory}
+              onReanalyzeRadarProfile={
+                creatorProfile
+                  ? () => runRadarProfileAnalysisAndBootstrap(creatorProfile)
+                  : undefined
+              }
+              onRecalibrateProfile={() => setOnboardingForceOpen(true)}
+              onOpenFullSettings={() => setSettingsModalOpen(true)}
+              onStartTour={() => {
+                navigateTab('videoradar');
+                setProductTourOpen(true);
+              }}
+              onOpenDmInbox={() => navigateTab('library', { libraryTab: 'dm-inbox' })}
+            />
+          </div>
         )}
+
+        {activeSection === 'dna' && activeSubTabs.dna === 'usage' && (
+          <div key="dna-usage" className="animate-view-enter">
+            <WorkspacePlanUsageView
+              user={googleUser}
+              isGuestSession={isGuestActive}
+              isSigningIn={isSigningIn}
+              selectedPlan={initialSelectedPlan}
+              scriptsCount={savedScripts.filter((s) => !s.archived).length}
+              carouselsCount={carouselDecks.length}
+              notesCount={ideaNotes.length}
+              boardsCount={aiBoards.filter((b) => !b.deletedAt && !b.archived).length}
+              blueprintsCount={effectiveVaultScripts.length}
+              cloudSynced={Boolean(syncedUid)}
+              pendingCloudSyncCount={pendingCloudSyncCount}
+              onSignIn={() => handleGoogleSignIn(false)}
+              onSignOut={handleGoogleSignOut}
+              onExitGuest={() => handleExitGuestMode('manual')}
+              onOpenSettings={() => setSettingsModalOpen(true)}
+              onDownloadBackup={() => handleDownloadWorkspaceBackup()}
+              onOpenSystemStatus={() => handleSelectWorkspaceSubTab('dna', 'system-status')}
+            />
+          </div>
+        )}
+
+        {activeSection === 'dna' && activeSubTabs.dna === 'system-status' && (
+          <div key="dna-system-status" className="animate-view-enter">
+            <SystemStatusView
+              health={systemHealth}
+              loading={systemHealthLoading}
+              error={systemHealthError}
+              status={systemStatus}
+              onRefresh={() => void refreshSystemHealth()}
+            />
+          </div>
+        )}
+      </WorkspaceShell>
 
       <QuickNoteCaptureModal
         open={quickNoteOpen}
@@ -11380,6 +12068,7 @@ export default function App() {
         <AiBoardCopilotDrawer
           isOpen={mrCopilotOpen}
           onOpen={() => setMrCopilotOpen(true)}
+          hideFloatingTrigger
           activeBrand={aiBoardBrands.find((b) => b.id === activeAiBrandId) || aiBoardBrands[0]}
           creatorProfile={creatorProfile}
           creatorMemory={creatorMemory}
@@ -11504,29 +12193,6 @@ export default function App() {
       <LinkedAssetToast
         copilotOpen={mrCopilotOpen}
         onOpenAgent={() => setMrCopilotOpen(true)}
-      />
-
-      <NavigationDrawer
-        isOpen={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        activeTab={activeTab}
-        onSelectDestination={(tab, subView) => {
-          if (tab === 'library' && isLibrarySubTab(subView)) {
-            navigateTab('library', { libraryTab: subView });
-          } else {
-            if (isLibrarySubTab(subView)) setLibrarySubTab(subView);
-            navigateTab(tab);
-          }
-        }}
-        connectedIgHandle={creatorProfile?.instagramHandle || igPulseState.instagramUrlOrHandle || null}
-        activeNicheLabel={
-          creatorProfile?.radarProfile?.nicheLabel ||
-          creatorProfile?.aiContext?.nicheLabel ||
-          creatorProfile?.niche ||
-          null
-        }
-        dueReminderCount={dueReminderNotes.length}
-        systemStatus={systemStatus}
       />
 
       <QuickJumpModal
@@ -11688,13 +12354,65 @@ export default function App() {
           data-testid="chat-to-script-loading-banner"
           role="status"
           aria-live="polite"
-          className={`fixed bottom-5 left-1/2 -translate-x-1/2 ${LAYER_CLASS.TOAST_TOOLTIP} flex items-center gap-2.5 px-4 py-2.5 rounded-xl border border-[#2BB3C0]/50 bg-[#0A1419]/95 text-[#E8F4F6] text-xs font-medium shadow-2xl backdrop-blur-md`}
+          className={`fixed bottom-[calc(80px+env(safe-area-inset-bottom))] md:bottom-6 left-1/2 -translate-x-1/2 ${LAYER_CLASS.TOAST_TOOLTIP} flex items-center gap-2.5 px-4 py-2.5 rounded-xl border border-[#2BB3C0]/50 bg-[#0A1419]/95 text-[#E8F4F6] text-xs font-medium shadow-2xl backdrop-blur-md`}
         >
           <Loader2 className="w-4 h-4 text-[#2BB3C0] animate-spin shrink-0" />
           <span>{structuringScriptNotice}</span>
         </div>
       )}
-    </div>
+
+      {pipelineToast && (
+        <div
+          data-testid="pipeline-added-toast"
+          role="status"
+          aria-live="polite"
+          className={`fixed bottom-[calc(80px+env(safe-area-inset-bottom))] md:bottom-6 left-4 right-4 sm:left-auto sm:right-6 ${LAYER_CLASS.TOAST_TOOLTIP} sm:max-w-sm rounded-xl border border-amber-500/35 bg-[#111419]/96 text-[#F8FAFC] px-3.5 py-3 shadow-[0_16px_48px_rgba(0,0,0,0.7)] backdrop-blur-md flex items-center justify-between gap-3`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0" />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-[#F8FAFC] truncate">
+                {pipelineToast.title}
+              </p>
+              <p className="text-[11px] text-[#A1A1AA] truncate">
+                Added to Pipeline · Ready to Film
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="pipeline-toast-view-btn"
+              onClick={() => {
+                setPipelineToast(null);
+                setPipelineMode('shoot-board');
+                handleSelectWorkspaceSection('pipeline');
+              }}
+              className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[11px] font-semibold text-[#0B0D10] whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <span>View in Pipeline</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setPipelineToast(null)}
+              aria-label="Dismiss notification"
+              className="flex items-center justify-center w-7 h-7 rounded-md text-[#71717A] hover:text-[#F8FAFC] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {dnaBridgeNiche && (
+        <DnaTransitionBridge
+          nicheLabel={dnaBridgeNiche}
+          onComplete={handleCompleteDnaBridge}
+        />
+      )}
+      </>
     </OverlayProvider>
     </MotionConfig>
   );

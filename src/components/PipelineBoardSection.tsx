@@ -44,6 +44,7 @@ export const PipelineBoardSection: React.FC<PipelineBoardSectionProps> = ({
   onAdvanceCarouselStage,
 }) => {
   const [filter, setFilter] = useState<PipelineFilter>('all');
+  const [mobileStage, setMobileStage] = useState<ProductionStage | 'all'>('all');
 
   const itemsByStage = useMemo(() => {
     const grouped: Record<ProductionStage, PipelineCardItem[]> = {
@@ -94,20 +95,20 @@ export const PipelineBoardSection: React.FC<PipelineBoardSectionProps> = ({
     <section
       aria-label="Visual production pipeline board"
       data-testid="pipeline-board-section"
-      className="bg-[#0D1418] border border-[#1C2A32] rounded-lg p-4 sm:p-6 space-y-5"
+      className="bg-[#111419] border border-white/[0.08] rounded-xl p-4 sm:p-6 space-y-5 min-w-0 max-w-full"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1A2830] pb-4">
-        <div>
-          <div className="text-[11px] font-mono uppercase tracking-wider text-[#2BB3C0]">
-            Visual Production Pipeline
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
+        <div className="min-w-0">
+          <div className="text-[11px] font-mono uppercase tracking-wider text-amber-400">
+            Shoot Board
           </div>
-          <h2 className="font-display text-2xl font-bold text-[#F1F5F6]">
-            Idea → Scripted → Shot → Edited → Posted
+          <h2 className="text-lg sm:text-xl font-semibold tracking-tight text-[#F8FAFC] mt-0.5">
+            Idea → Scripting → Ready to Film → Edited → Posted
           </h2>
         </div>
 
         <div
-          className="inline-flex bg-[#090F13] border border-[#24353F] rounded-md p-1"
+          className="inline-flex bg-[#0B0D10] border border-white/[0.08] rounded-lg p-1 overflow-x-auto scrollbar-none max-w-full"
           role="group"
           aria-label="Filter pipeline items"
         >
@@ -122,10 +123,10 @@ export const PipelineBoardSection: React.FC<PipelineBoardSectionProps> = ({
               key={opt.id}
               type="button"
               onClick={() => setFilter(opt.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 filter === opt.id
-                  ? 'bg-[#F28C28] text-[#070B0E] font-semibold'
-                  : 'text-[#8CA0AB] hover:text-[#F1F5F6]'
+                  ? 'bg-[#F59E0B] text-[#0B0D10] font-semibold'
+                  : 'text-[#A1A1AA] hover:text-[#F8FAFC]'
               }`}
             >
               {opt.label}
@@ -134,24 +135,68 @@ export const PipelineBoardSection: React.FC<PipelineBoardSectionProps> = ({
         </div>
       </div>
 
-      {/* 5-Stage Production Columns */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3.5">
+      {/* Mobile Compact Stage Switcher (< md) */}
+      <div className="flex md:hidden items-center gap-1.5 overflow-x-auto scrollbar-none pb-1 -mx-1 px-1">
+        <button
+          type="button"
+          onClick={() => setMobileStage('all')}
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border cursor-pointer ${
+            mobileStage === 'all'
+              ? 'border-amber-500/50 bg-amber-500/15 text-amber-300 font-semibold'
+              : 'border-white/[0.08] bg-[#0B0D10] text-[#A1A1AA]'
+          }`}
+        >
+          Swipe All
+        </button>
+        {PRODUCTION_STAGES.map((stageMeta) => {
+          const count = itemsByStage[stageMeta.id].length;
+          const active = mobileStage === stageMeta.id;
+          return (
+            <button
+              key={stageMeta.id}
+              type="button"
+              onClick={() => setMobileStage(stageMeta.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border cursor-pointer ${
+                active
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-300 font-semibold'
+                  : 'border-white/[0.08] bg-[#0B0D10] text-[#A1A1AA]'
+              }`}
+            >
+              {stageMeta.shortLabel} ({count})
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 5-Stage Production Columns (snap-x swipe on mobile when viewing all, full grid on desktop) */}
+      <div
+        className={
+          mobileStage === 'all'
+            ? 'flex md:grid md:grid-cols-2 xl:grid-cols-5 gap-3.5 overflow-x-auto md:overflow-visible snap-x snap-mandatory pb-2 md:pb-0 scrollbar-none'
+            : 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3.5'
+        }
+      >
         {PRODUCTION_STAGES.map((stageMeta) => {
           const cards = itemsByStage[stageMeta.id];
+          const hiddenOnMobile = mobileStage !== 'all' && mobileStage !== stageMeta.id;
           return (
             <div
               key={stageMeta.id}
               data-testid={`pipeline-col-${stageMeta.id}`}
-              className="bg-[#090F13] border border-[#1A2830] rounded-lg p-3 flex flex-col gap-2.5 min-h-[220px]"
+              className={`${
+                hiddenOnMobile ? 'hidden md:flex' : 'flex'
+              } ${
+                mobileStage === 'all' ? 'w-[84vw] max-w-[320px] shrink-0 snap-start md:w-auto md:max-w-none' : 'w-full'
+              } bg-[#0B0D10] border border-white/[0.08] rounded-xl p-3 flex-col gap-2.5 min-h-[220px]`}
             >
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#1A2830]">
-                <div>
-                  <h3 className="font-display text-base font-bold text-[#F1F5F6]">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-[#F8FAFC] truncate">
                     {stageMeta.label}
                   </h3>
-                  <p className="text-[11px] text-[#6D828D]">{stageMeta.hint}</p>
+                  <p className="text-[11px] text-[#71717A] truncate">{stageMeta.hint}</p>
                 </div>
-                <span className="font-mono text-xs font-semibold tabular-nums text-[#2BB3C0]">
+                <span className="font-mono text-xs font-semibold tabular-nums text-amber-400 shrink-0">
                   {cards.length}
                 </span>
               </div>
