@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
+import type { AuthUser as User } from '../types/auth';
 import {
   ArrowLeft,
   Check,

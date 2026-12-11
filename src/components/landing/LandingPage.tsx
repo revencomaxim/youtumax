@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { VideoRadarShowcase } from './VideoRadarShowcase';
 import { CreatorDnaHelix } from './CreatorDnaHelix';
-import { AuthModal, type AuthModalPlan } from './AuthModal';
+import { AuthModal, type AuthModalPlan, type EmailRegisterOutcome } from './AuthModal';
 
 export type PricingTierKey = 'creator' | 'pro' | 'studio';
 export type BillingCycle = 'monthly' | 'yearly';
@@ -25,7 +25,11 @@ export interface LandingPageProps {
   onGoogleSignIn?: () => Promise<void>;
   onGoogleSignInRedirect?: () => Promise<void>;
   onEmailSignIn?: (email: string, password: string) => Promise<void>;
-  onEmailRegister?: (name: string, email: string, password: string) => Promise<void>;
+  onEmailRegister?: (
+    name: string,
+    email: string,
+    password: string
+  ) => Promise<EmailRegisterOutcome | void>;
   onResetPassword?: (email: string) => Promise<void>;
   onAuthSuccess?: () => void;
   onEnterWorkspace?: () => void;
@@ -1260,7 +1264,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             await onEmailSignIn?.(email, password);
           }}
           onEmailRegister={async (name, email, password) => {
-            await onEmailRegister?.(name, email, password);
+            return await onEmailRegister?.(name, email, password);
           }}
           onResetPassword={async (email) => {
             await onResetPassword?.(email);

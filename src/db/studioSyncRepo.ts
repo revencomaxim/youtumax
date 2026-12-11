@@ -24,6 +24,7 @@ export const ALLOWED_STUDIO_COLLECTIONS = [
   'brandProfiles',
   'aiBoards',
   'vaultItems',
+  'instagramReels',
 ] as const;
 
 export type StudioCollectionName = (typeof ALLOWED_STUDIO_COLLECTIONS)[number];
@@ -104,6 +105,7 @@ function createEmptyCollectionsMap(): Record<StudioCollectionName, Array<Record<
     brandProfiles: [],
     aiBoards: [],
     vaultItems: [],
+    instagramReels: [],
   };
 }
 

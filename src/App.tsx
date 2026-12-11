@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
+import type { AuthUser as User } from './types/auth';
 import { MotionConfig } from 'motion/react';
 import {
   ArrowRight,
@@ -404,15 +404,13 @@ import {
   deleteAiBoardFromCloud,
   deleteBrandProfileFromCloud,
   deleteVaultItemFromCloud,
+  saveInstagramReelContextToCloud,
   subscribeToUserCloudData,
   syncUserProfile,
   type WorkspaceCloudState,
 } from './lib/cloudSqlSync';
-import {
-  saveInstagramReelContextToCloud,
-  subscribeToInstagramReelContexts,
-} from './lib/firestoreSync';
-import { auth, clearFirestoreQuotaPause } from './lib/firebase';
+import { getSupabaseAccessToken } from './lib/supabaseClient';
+import type { EmailRegisterOutcome } from './components/landing/AuthModal';
 import type { CarouselPhotoCloudRecord } from './types/script';
 import { AiBoardWorkspaceView } from './components/AiBoardWorkspaceView';
 import { AiBoardCopilotDrawer } from './components/AiBoardCopilotDrawer';
@@ -2047,12 +2045,13 @@ export default function App() {
     return null;
   };
 
-  // Sync Firebase ID token (or active guest preview token) into global aiFetch layer
+  // Sync Supabase Auth access token (or active guest preview token) into global aiFetch layer
   useEffect(() => {
     setAiAuthTokenProvider(async () => {
       try {
-        if (auth.currentUser) {
-          return await auth.currentUser.getIdToken();
+        const supabaseToken = await getSupabaseAccessToken();
+        if (supabaseToken) {
+          return supabaseToken;
         }
         return guestTokenRef.current || null;
       } catch {
@@ -2305,7 +2304,7 @@ export default function App() {
     }
   }, [aiBoardTheme]);
 
-  // Persistent Firebase Auth (Google + Email/Password) & Google Docs token (strictly in memory)
+  // Persistent Supabase Auth (Google OAuth + Email/Password) & Google Docs token (strictly in memory)
   const [authReady, setAuthReady] = useState(false);
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [guestChecked, setGuestChecked] = useState(false);
@@ -2325,14 +2324,11 @@ export default function App() {
   const [authErrorMeta, setAuthErrorMeta] = useState<{
     inIframeBlocked: boolean;
     canOfferRedirect: boolean;
+    oauthUrl?: string;
   } | null>(null);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [cloudQuotaPaused, setCloudQuotaPaused] = useState<boolean>(false);
   const [cloudSyncRetryTick, setCloudSyncRetryTick] = useState(0);
-
-  useEffect(() => {
-    clearFirestoreQuotaPause();
-  }, []);
   const [docsSelectedScriptId, setDocsSelectedScriptId] = useState<string>(
     () => savedScripts[0]?.id ?? REFERENCE_SCRIPTS[0].id
   );
@@ -2943,6 +2939,7 @@ export default function App() {
         setAuthErrorMeta({
           inIframeBlocked: flowErr.isPopupBlocked && flowErr.inIframe,
           canOfferRedirect: !flowErr.inIframe,
+          oauthUrl: flowErr.authUrl,
         });
       }
     );
@@ -2972,6 +2969,7 @@ export default function App() {
         setAuthErrorMeta({
           inIframeBlocked: Boolean(flowErr?.isPopupBlocked && flowErr?.inIframe),
           canOfferRedirect: flowErr ? !flowErr.inIframe : true,
+          oauthUrl: flowErr?.authUrl,
         });
         setIsSigningIn(false);
       }
@@ -3959,28 +3957,20 @@ export default function App() {
           setCreatorProfile(null);
         }
       },
+      onInstagramReelContexts: (records) => {
+        cloudReelContextsRef.current = records;
+        if (records.length > 0) {
+          setIgPulseState((prev) => mergeCloudReelContextsIntoPulseState(prev, records));
+        }
+      },
       onError: (err) => {
         setCloudProfileHydrated(true);
         setCloudError(err.message);
       },
     });
 
-    const unsubReelContexts = subscribeToInstagramReelContexts(
-      uid,
-      (records) => {
-        cloudReelContextsRef.current = records;
-        if (records.length > 0) {
-          setIgPulseState((prev) => mergeCloudReelContextsIntoPulseState(prev, records));
-        }
-      },
-      (err) => {
-        console.warn('[Firestore] Instagram Reel contexts listener warning:', err.message);
-      }
-    );
-
     return () => {
       unsub();
-      unsubReelContexts();
     };
   }, [syncedUid, emailVerifiedTick, cloudSyncRetryTick]);
 
@@ -4718,6 +4708,7 @@ export default function App() {
       setAuthErrorMeta({
         inIframeBlocked: Boolean(flowErr?.isPopupBlocked && flowErr?.inIframe),
         canOfferRedirect: flowErr ? !flowErr.inIframe : !isRunningInsideIframe(),
+        oauthUrl: flowErr?.authUrl,
       });
       setIsSigningIn(false);
     }
@@ -4744,6 +4735,7 @@ export default function App() {
       setAuthErrorMeta({
         inIframeBlocked: Boolean(flowErr?.isPopupBlocked && flowErr?.inIframe),
         canOfferRedirect: flowErr ? !flowErr.inIframe : !isRunningInsideIframe(),
+        oauthUrl: flowErr?.authUrl,
       });
       setIsSigningIn(false);
     }
@@ -4757,9 +4749,25 @@ export default function App() {
     exitLandingPreviewToWorkspace();
   };
 
-  const handleEmailRegister = async (name: string, email: string, password: string) => {
+  const handleEmailRegister = async (
+    name: string,
+    email: string,
+    password: string
+  ): Promise<EmailRegisterOutcome | void> => {
     setAuthError(null);
-    const { user, verificationSent } = await registerWithEmail(name, email, password);
+    const { user, verificationSent, needsEmailConfirmation } = await registerWithEmail(
+      name,
+      email,
+      password
+    );
+    if (needsEmailConfirmation || !user) {
+      const message = `Account created! Check ${email} for your confirmation link, then sign in.`;
+      setVerificationStatusMessage(message);
+      return {
+        needsEmailConfirmation: true,
+        message,
+      };
+    }
     setGoogleUser(user);
     setAccessToken(null);
     if (verificationSent) {
@@ -8372,12 +8380,12 @@ export default function App() {
     }
     setIgPulseState((prev) => applyReelContextToPulseState(prev, record));
 
-    // 2. Persist attached Reel context to Firestore (users/{uid}/instagramReels/{reelDocId})
+    // 2. Persist attached Reel context to Cloud SQL
     const signedInUid = googleUserRef.current?.emailVerified ? googleUserRef.current.uid : null;
     if (signedInUid) {
       saveInstagramReelContextToCloud(signedInUid, record).catch((err) => {
         console.warn(
-          '[Firestore] Failed to persist attached Reel context:',
+          '[Cloud] Failed to persist attached Reel context:',
           err instanceof Error ? err.message : err
         );
       });
@@ -10050,7 +10058,6 @@ export default function App() {
   );
 
   const handleRetryCloudSync = () => {
-    clearFirestoreQuotaPause();
     setCloudQuotaPaused(false);
     setCloudError(null);
     setCloudSyncRetryTick((t) => t + 1);
@@ -10227,9 +10234,10 @@ export default function App() {
 
   if (!googleUser && !guestSession && !isAutostartPreview) {
     const standaloneSignInUrl =
-      typeof window !== 'undefined'
+      authErrorMeta?.oauthUrl ||
+      (typeof window !== 'undefined'
         ? buildStandaloneGoogleSignInUrl(window.location.href, false)
-        : '?ytm_google_auth=signin';
+        : '?ytm_google_auth=signin');
     return (
       <LandingPage
         isSigningIn={isSigningIn}

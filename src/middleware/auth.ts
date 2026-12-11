@@ -1,6 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
-import type { DecodedIdToken } from 'firebase-admin/auth';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { verifySupabaseToken, type AuthenticatedUser } from '../lib/supabaseAdmin.ts';
 import {
   extractGuestTokenFromHeaders,
   verifyGuestSessionFromRequest,
@@ -10,14 +9,15 @@ import { isVerifiedAdminUser } from '../services/aiProviderConfig.ts';
 import { getPersistentAiCache, setPersistentAiCache } from '../db/aiCacheRepo.ts';
 
 export interface VerifiedActor {
-  kind: 'firebase' | 'guest';
+  kind: 'supabase' | 'guest';
   id: string;
+  uid?: string;
   email?: string;
   isAdmin: boolean;
 }
 
 export interface AuthRequest extends Request {
-  user?: DecodedIdToken;
+  user?: AuthenticatedUser;
   verifiedActor?: VerifiedActor;
 }
 
@@ -47,7 +47,7 @@ export function buildRateLimitKey(req: AuthRequest): string {
     return `${req.verifiedActor.kind}:${req.verifiedActor.id}`;
   }
   if (req.user?.uid) {
-    return `firebase:${req.user.uid}`;
+    return `supabase:${req.user.uid}`;
   }
   return `ip:${ip}`;
 }
@@ -55,19 +55,20 @@ export function buildRateLimitKey(req: AuthRequest): string {
 export async function verifyActorFromTokenOrHeaders(params: {
   bearerToken?: string | null;
   cookieHeader?: string | string[];
-}): Promise<{ actor: VerifiedActor | null; decodedToken?: DecodedIdToken }> {
+}): Promise<{ actor: VerifiedActor | null; decodedToken?: AuthenticatedUser }> {
   const bearer = String(params.bearerToken || '').trim();
 
-  // 1. Try verified Firebase ID token when Bearer looks like a JWT (3 dot-separated segments)
+  // 1. Try verified Supabase JWT when Bearer looks like a JWT (3 dot-separated segments)
   if (bearer && bearer.split('.').length === 3) {
     try {
-      const decoded = await adminAuth.verifyIdToken(bearer);
+      const decoded = await verifySupabaseToken(bearer);
       if (decoded?.uid) {
         return {
           decodedToken: decoded,
           actor: {
-            kind: 'firebase',
+            kind: 'supabase',
             id: decoded.uid,
+            uid: decoded.uid,
             email: decoded.email,
             isAdmin: isVerifiedAdminUser(decoded),
           },
@@ -125,17 +126,18 @@ export const requireAuth = async (
   }
 
   try {
-    const decodedToken = await adminAuth.verifyIdToken(token);
+    const decodedToken = await verifySupabaseToken(token);
     req.user = decodedToken;
     req.verifiedActor = {
-      kind: 'firebase',
+      kind: 'supabase',
       id: decodedToken.uid,
+      uid: decodedToken.uid,
       email: decodedToken.email,
       isAdmin: isVerifiedAdminUser(decodedToken),
     };
     next();
   } catch (error) {
-    console.error('Error verifying Firebase ID token:', error);
+    console.error('Error verifying Supabase access token:', error);
     return res.status(401).json({ error: 'Unauthorized: Invalid token.' });
   }
 };
@@ -156,14 +158,15 @@ export const requireVerifiedAdmin = async (
   }
 
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await verifySupabaseToken(token);
     if (!isVerifiedAdminUser(decoded)) {
       return res.status(403).json({ error: 'Forbidden: Admin access required.' });
     }
     req.user = decoded;
     req.verifiedActor = {
-      kind: 'firebase',
+      kind: 'supabase',
       id: decoded.uid,
+      uid: decoded.uid,
       email: decoded.email,
       isAdmin: true,
     };
@@ -174,7 +177,7 @@ export const requireVerifiedAdmin = async (
 };
 
 /**
- * Unified gate for AI and enrichment routes: accepts either a verified Firebase ID token
+ * Unified gate for AI and enrichment routes: accepts either a verified Supabase JWT
  * OR an active HMAC-signed guest sandbox session (via Bearer token or HttpOnly cookie).
  */
 export const requireVerifiedUserOrGuest = async (
@@ -254,10 +257,10 @@ export async function checkAndIncrementDailyQuota(params: {
 
   const limit =
     params.scope === 'brightdata'
-      ? params.actor.kind === 'firebase'
+      ? params.actor.kind === 'supabase'
         ? DEFAULT_DAILY_BRIGHTDATA_QUOTA_USER
         : DEFAULT_DAILY_BRIGHTDATA_QUOTA_GUEST
-      : params.actor.kind === 'firebase'
+      : params.actor.kind === 'supabase'
         ? DEFAULT_DAILY_AI_QUOTA_USER
         : DEFAULT_DAILY_AI_QUOTA_GUEST;
 

@@ -1,32 +1,17 @@
+import type { AuthUser } from '../types/auth';
 import {
-  signInWithPopup,
-  signInWithRedirect,
-  getRedirectResult,
-  browserPopupRedirectResolver,
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  sendPasswordResetEmail,
-  sendEmailVerification,
-  updateProfile,
-  User,
-} from 'firebase/auth';
-import { auth } from './firebase';
-import { hasRequiredScope } from '../utils/scriptUtils';
+  getSupabaseClient,
+  getSupabaseSession,
+  mapSupabaseUserToAuthUser,
+} from './supabaseClient';
 import {
   GoogleAuthFlowError,
-  GoogleSignInOutcome,
-  PENDING_REDIRECT_STORAGE_KEY,
-  PendingGoogleRedirectState,
+  type GoogleSignInOutcome,
   buildStandaloneGoogleSignInUrl,
   createGoogleFlowError,
-  executeGoogleSignInWithFallback,
-  formatFirebaseAuthErrorMessage,
+  formatSupabaseAuthErrorMessage,
   isRunningInsideIframe,
-  parsePendingRedirect,
   readPendingUrlGoogleSignInAction,
-  serializePendingRedirect,
   stripGoogleSignInQueryParam,
 } from './googleAuthUtils';
 
@@ -37,383 +22,372 @@ export {
   readPendingUrlGoogleSignInAction,
   stripGoogleSignInQueryParam,
 };
-export type { GoogleSignInOutcome };
+export type { AuthUser, GoogleSignInOutcome };
 
 export const SCOPES = ['https://www.googleapis.com/auth/documents'];
 
-let isSigningIn = false;
 let cachedAccessToken: string | null = null;
-let redirectResultConsumed = false;
+let cachedCurrentUser: AuthUser | null = null;
 
-function savePendingRedirectState(state: PendingGoogleRedirectState): void {
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.setItem(PENDING_REDIRECT_STORAGE_KEY, serializePendingRedirect(state));
-    }
-  } catch {
-    // Ignore storage access errors (e.g. strict Safari Private Browsing)
-  }
-}
-
-function readPendingRedirectState(): PendingGoogleRedirectState | null {
-  try {
-    if (typeof window === 'undefined' || !window.sessionStorage) return null;
-    return parsePendingRedirect(window.sessionStorage.getItem(PENDING_REDIRECT_STORAGE_KEY));
-  } catch {
-    return null;
-  }
-}
-
-function clearPendingRedirectState(): void {
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.removeItem(PENDING_REDIRECT_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-}
-
-function createGoogleProvider(options?: {
-  includeDocsScope?: boolean;
-  forceConsent?: boolean;
-}): GoogleAuthProvider {
-  const provider = new GoogleAuthProvider();
-  if (options?.includeDocsScope) {
-    for (const scope of SCOPES) {
-      provider.addScope(scope);
-    }
-  }
-  const params: Record<string, string> = {
-    include_granted_scopes: 'true',
-  };
-  if (options?.forceConsent) {
-    params.prompt = 'consent select_account';
-  }
-  provider.setCustomParameters(params);
-  return provider;
-}
-
-async function verifyDocsScope(accessToken: string): Promise<boolean> {
-  try {
-    const res = await fetch(
-      `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
-    );
-    if (!res.ok) {
-      return true;
-    }
-    const data = (await res.json()) as { scope?: string };
-    if (typeof data.scope === 'string') {
-      return SCOPES.every((required) => hasRequiredScope(data.scope, required));
-    }
-    return true;
-  } catch {
-    return true;
-  }
-}
-
-export function formatFirebaseAuthError(
+export function formatAuthError(
   error: unknown,
   context: 'google' | 'email' = 'email'
 ): string {
-  return formatFirebaseAuthErrorMessage(error, context, {
+  return formatSupabaseAuthErrorMessage(error, context, {
     inIframe: isRunningInsideIframe(),
   });
 }
 
-async function finalizeGoogleCredentialResult(
-  result: Awaited<ReturnType<typeof signInWithPopup>>,
-  requireDocsScope: boolean
-): Promise<{ user: User; accessToken: string | null }> {
-  const credential = GoogleAuthProvider.credentialFromResult(result);
-  const token = credential?.accessToken ?? null;
+export const formatFirebaseAuthError = formatAuthError;
 
-  if (requireDocsScope) {
-    if (!token) {
-      cachedAccessToken = null;
-      throw new GoogleAuthFlowError(
-        'Google sign-in completed, but no Google Docs access token was returned.',
-        {
-          code: 'auth/missing-docs-token',
-          isPopupBlocked: false,
-          isPopupClosedByUser: false,
-          inIframe: isRunningInsideIframe(),
-        }
-      );
+function cleanAuthErrorParamsFromUrl(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    const hasAuthQuery =
+      url.searchParams.has('code') ||
+      url.searchParams.has('error') ||
+      url.searchParams.has('error_description');
+    if (hasAuthQuery) {
+      url.searchParams.delete('error');
+      url.searchParams.delete('error_description');
+      url.searchParams.delete('error_code');
+      window.history.replaceState({}, '', url.toString());
     }
-    const hasScope = await verifyDocsScope(token);
-    if (!hasScope) {
-      cachedAccessToken = null;
-      throw new GoogleAuthFlowError(
-        'Google Docs permission was not granted during sign-in. Click "Authorize Google Docs Export" again and check the Google Docs permission box.',
-        {
-          code: 'auth/missing-docs-scope',
-          isPopupBlocked: false,
-          isPopupClosedByUser: false,
-          inIframe: isRunningInsideIframe(),
-        }
-      );
-    }
-    cachedAccessToken = token;
-  } else if (token) {
-    // Opportunistically retain any granted token if present
-    cachedAccessToken = cachedAccessToken ?? token;
+  } catch {
+    // ignore URL cleanup failures
   }
-
-  return { user: result.user, accessToken: cachedAccessToken };
 }
 
 /**
- * Resolves any pending Firebase redirect sign-in result once on app boot,
- * and watches Firebase Auth persistence across reloads.
+ * Watches Supabase Auth state across page reloads, OAuth redirects, and cross-tab logins.
  */
 export const initAuth = (
-  onAuthState: (user: User | null, accessToken: string | null) => void,
+  onAuthState: (user: AuthUser | null, accessToken: string | null) => void,
   onAuthError?: (error: GoogleAuthFlowError) => void
 ) => {
-  const pendingRedirect = readPendingRedirectState();
-  let redirectSettled = redirectResultConsumed;
+  let cancelled = false;
+  let unsubscribeSupabase: (() => void) | null = null;
 
-  const finishRedirectCheck = (async () => {
-    if (redirectResultConsumed) return;
-    redirectResultConsumed = true;
+  const checkOAuthUrlError = (): string | null => {
+    if (typeof window === 'undefined') return null;
     try {
-      await auth.authStateReady();
-      const result = await getRedirectResult(auth, browserPopupRedirectResolver);
-      if (result) {
-        const requireDocs = pendingRedirect?.requireDocsScope ?? false;
-        clearPendingRedirectState();
-        const finalized = await finalizeGoogleCredentialResult(result, requireDocs);
-        onAuthState(finalized.user, finalized.accessToken);
-      } else {
-        clearPendingRedirectState();
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(
+        window.location.hash.startsWith('#') ? window.location.hash.slice(1) : ''
+      );
+      const errDesc =
+        searchParams.get('error_description') ||
+        hashParams.get('error_description') ||
+        searchParams.get('error') ||
+        hashParams.get('error');
+      if (errDesc) {
+        cleanAuthErrorParamsFromUrl();
+        return errDesc;
       }
+    } catch {
+      // ignore
+    }
+    return null;
+  };
+
+  void (async () => {
+    try {
+      const oauthUrlErr = checkOAuthUrlError();
+      const supabase = await getSupabaseClient();
+      if (cancelled) return;
+
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      if (cancelled) return;
+
+      if (sessionError || oauthUrlErr) {
+        onAuthError?.(
+          createGoogleFlowError(oauthUrlErr || sessionError, {
+            inIframe: isRunningInsideIframe(),
+          })
+        );
+      }
+
+      const initialSession = sessionData?.session ?? null;
+      if (initialSession?.provider_token) {
+        cachedAccessToken = initialSession.provider_token;
+      }
+      const initialUser = mapSupabaseUserToAuthUser(
+        initialSession?.user,
+        Boolean(initialSession)
+      );
+      cachedCurrentUser = initialUser;
+      onAuthState(initialUser, cachedAccessToken);
+
+      const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+        if (cancelled) return;
+        if (session?.provider_token) {
+          cachedAccessToken = session.provider_token;
+        } else if (event === 'SIGNED_OUT') {
+          cachedAccessToken = null;
+        }
+        const nextUser = mapSupabaseUserToAuthUser(session?.user, Boolean(session));
+        cachedCurrentUser = nextUser;
+        onAuthState(nextUser, cachedAccessToken);
+      });
+
+      unsubscribeSupabase = () => authListener.subscription.unsubscribe();
     } catch (err) {
-      clearPendingRedirectState();
+      if (cancelled) return;
+      cachedCurrentUser = null;
+      cachedAccessToken = null;
+      onAuthState(null, null);
       onAuthError?.(createGoogleFlowError(err, { inIframe: isRunningInsideIframe() }));
-    } finally {
-      redirectSettled = true;
     }
   })();
 
-  const unsubscribe = onAuthStateChanged(auth, (user: User | null) => {
-    if (user) {
-      onAuthState(user, cachedAccessToken);
-      return;
+  const handleStorageSync = (e: StorageEvent) => {
+    if (!e.key || !e.key.startsWith('sb-')) return;
+    void getSupabaseSession().then((session) => {
+      if (cancelled) return;
+      if (session?.provider_token) {
+        cachedAccessToken = session.provider_token;
+      }
+      const nextUser = mapSupabaseUserToAuthUser(session?.user, Boolean(session));
+      cachedCurrentUser = nextUser;
+      onAuthState(nextUser, cachedAccessToken);
+    });
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', handleStorageSync);
+  }
+
+  return () => {
+    cancelled = true;
+    unsubscribeSupabase?.();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('storage', handleStorageSync);
     }
-
-    if (isSigningIn) return;
-
-    if (!redirectSettled && pendingRedirect) {
-      void finishRedirectCheck.finally(() => {
-        if (!auth.currentUser && !isSigningIn) {
-          cachedAccessToken = null;
-          onAuthState(null, null);
-        }
-      });
-      return;
-    }
-
-    cachedAccessToken = null;
-    onAuthState(null, null);
-  });
-
-  return unsubscribe;
+  };
 };
 
-/**
- * Direct same-tab redirect sign-in (bypasses all browser popup blockers when running top-level).
- */
-export const googleSignInWithRedirect = async (options?: {
+async function startSupabaseGoogleOAuth(options?: {
   requireDocsScope?: boolean;
-}): Promise<GoogleSignInOutcome<User>> => {
+  forceTopLevelRedirect?: boolean;
+}): Promise<GoogleSignInOutcome<AuthUser>> {
   const requireDocs = options?.requireDocsScope ?? false;
   const inIframe = isRunningInsideIframe();
+  const redirectTo =
+    typeof window !== 'undefined' ? window.location.origin : undefined;
 
-  if (inIframe) {
-    throw createGoogleFlowError(
-      { code: 'auth/popup-blocked', message: 'Popup blocked inside embedded preview.' },
-      { inIframe: true }
+  const supabase = await getSupabaseClient();
+
+  // Inside an embedded preview iframe, Google OAuth blocks X-Frame-Options framing.
+  // Generate the real PKCE Supabase OAuth URL without navigating the iframe so the modal
+  // offers a clean direct new-tab link that returns to window.location.origin.
+  const skipRedirect = inIframe && !options?.forceTopLevelRedirect;
+
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo,
+      skipBrowserRedirect: skipRedirect,
+      ...(requireDocs
+        ? {
+            scopes: SCOPES.join(' '),
+            queryParams: {
+              access_type: 'offline',
+              prompt: 'consent select_account',
+            },
+          }
+        : {}),
+    },
+  });
+
+  if (error) {
+    throw createGoogleFlowError(error, { inIframe });
+  }
+
+  if (skipRedirect && data?.url) {
+    throw new GoogleAuthFlowError(
+      'Google Sign-In opens in a new browser tab from embedded previews. Click "Open Google Sign-In in New Tab" below.',
+      {
+        code: 'auth/popup-blocked',
+        isPopupBlocked: true,
+        isPopupClosedByUser: false,
+        inIframe: true,
+        authUrl: data.url,
+      }
     );
   }
 
-  try {
-    isSigningIn = true;
-    savePendingRedirectState({
-      requireDocsScope: requireDocs,
-      startedAt: Date.now(),
-    });
-    const provider = createGoogleProvider({
-      includeDocsScope: requireDocs,
-      forceConsent: requireDocs,
-    });
-    await signInWithRedirect(auth, provider, browserPopupRedirectResolver);
-    return { status: 'redirecting', user: null, accessToken: null };
-  } catch (err) {
-    clearPendingRedirectState();
-    isSigningIn = false;
-    throw createGoogleFlowError(err, { inIframe: false });
-  }
-};
+  return { status: 'redirecting', user: null, accessToken: null };
+}
 
-/**
- * Explicit popup sign-in attempt (kept for compatibility; falls back to same-tab redirect if blocked top-level).
- */
-export const googleSignInWithPopup = async (options?: {
+export const googleSignInWithRedirect = async (options?: {
   requireDocsScope?: boolean;
-}): Promise<{ user: User; accessToken: string | null }> => {
-  const requireDocs = options?.requireDocsScope ?? false;
-  const inIframe = isRunningInsideIframe();
-  try {
-    isSigningIn = true;
-    const provider = createGoogleProvider({
-      includeDocsScope: requireDocs,
-      forceConsent: requireDocs,
-    });
-    const result = await signInWithPopup(auth, provider, browserPopupRedirectResolver);
-    return await finalizeGoogleCredentialResult(result, requireDocs);
-  } catch (err) {
-    throw createGoogleFlowError(err, { inIframe });
-  } finally {
-    isSigningIn = false;
-  }
+}): Promise<GoogleSignInOutcome<AuthUser>> => {
+  return startSupabaseGoogleOAuth({
+    requireDocsScope: options?.requireDocsScope ?? false,
+    forceTopLevelRedirect: true,
+  });
 };
 
-/**
- * Primary Google Sign-In flow:
- * 1. Opens Firebase popup synchronously inside the user's click gesture.
- * 2. If a browser popup blocker rejects the popup (`auth/popup-blocked`) while running in a top-level tab,
- *    automatically falls back to `signInWithRedirect` in the same tab so the user never gets stuck.
- * 3. If running inside an embedded iframe where both popups are blocked and framing Google is disallowed,
- *    throws a structured `GoogleAuthFlowError` (`inIframe: true, isPopupBlocked: true`) so the UI renders
- *    a direct `<a target="_blank">` new-tab link that auto-triggers non-popup redirect sign-in.
- */
 export const googleSignIn = async (options?: {
   requireDocsScope?: boolean;
-}): Promise<GoogleSignInOutcome<User>> => {
-  const requireDocs = options?.requireDocsScope ?? false;
-  const inIframe = isRunningInsideIframe();
-
-  const provider = createGoogleProvider({
-    includeDocsScope: requireDocs,
-    forceConsent: requireDocs,
+}): Promise<GoogleSignInOutcome<AuthUser>> => {
+  return startSupabaseGoogleOAuth({
+    requireDocsScope: options?.requireDocsScope ?? false,
+    forceTopLevelRedirect: false,
   });
-
-  isSigningIn = true;
-  try {
-    const outcome = await executeGoogleSignInWithFallback<User>({
-      requireDocsScope: requireDocs,
-      inIframe,
-      signInPopup: async () => {
-        const result = await signInWithPopup(auth, provider, browserPopupRedirectResolver);
-        return finalizeGoogleCredentialResult(result, requireDocs);
-      },
-      signInRedirect: async () => {
-        await signInWithRedirect(auth, provider, browserPopupRedirectResolver);
-      },
-      savePendingRedirect: savePendingRedirectState,
-      clearPendingRedirect: clearPendingRedirectState,
-    });
-    if (outcome.status === 'signed_in') {
-      isSigningIn = false;
-    }
-    return outcome;
-  } catch (err) {
-    isSigningIn = false;
-    throw createGoogleFlowError(err, { inIframe });
-  }
 };
 
 /**
- * Registers a new creator account with email & password and sends an email verification link.
+ * Registers a new creator account with email & password in Supabase Auth.
  */
 export const registerWithEmail = async (
   displayName: string,
   email: string,
   password: string
-): Promise<{ user: User; verificationSent: boolean }> => {
+): Promise<{
+  user: AuthUser | null;
+  verificationSent: boolean;
+  needsEmailConfirmation: boolean;
+}> => {
   try {
-    isSigningIn = true;
-    const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+    const supabase = await getSupabaseClient();
     const cleanName = displayName.trim();
-    if (cleanName) {
-      await updateProfile(cred.user, { displayName: cleanName });
+    const redirectTo =
+      typeof window !== 'undefined' ? window.location.origin : undefined;
+
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: {
+        emailRedirectTo: redirectTo,
+        ...(cleanName
+          ? {
+              data: {
+                full_name: cleanName,
+                name: cleanName,
+              },
+            }
+          : {}),
+      },
+    });
+
+    if (error) {
+      throw error;
     }
-    let verificationSent = false;
-    try {
-      await sendEmailVerification(cred.user);
-      verificationSent = true;
-    } catch {
-      // Verification email can be re-sent from the in-app verification notice
+
+    const hasSession = Boolean(data.session);
+    const mappedUser = mapSupabaseUserToAuthUser(data.user, hasSession);
+    if (hasSession && mappedUser) {
+      cachedCurrentUser = mappedUser;
     }
-    return { user: cred.user, verificationSent };
+
+    return {
+      user: hasSession ? mappedUser : null,
+      verificationSent: !hasSession,
+      needsEmailConfirmation: Boolean(data.user && !hasSession),
+    };
   } catch (err) {
-    throw new Error(formatFirebaseAuthError(err));
-  } finally {
-    isSigningIn = false;
+    throw new Error(formatAuthError(err, 'email'));
   }
 };
 
 /**
- * Signs in an existing creator account with email & password.
+ * Signs in an existing creator account with email & password in Supabase Auth.
  */
-export const signInWithEmail = async (email: string, password: string): Promise<User> => {
+export const signInWithEmail = async (email: string, password: string): Promise<AuthUser> => {
   try {
-    isSigningIn = true;
-    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-    return cred.user;
+    const supabase = await getSupabaseClient();
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+    if (error) {
+      throw error;
+    }
+    const mapped = mapSupabaseUserToAuthUser(data.user, Boolean(data.session));
+    if (!mapped) {
+      throw new Error('Sign-in succeeded, but no user record was returned.');
+    }
+    cachedCurrentUser = mapped;
+    return mapped;
   } catch (err) {
-    throw new Error(formatFirebaseAuthError(err));
-  } finally {
-    isSigningIn = false;
+    throw new Error(formatAuthError(err, 'email'));
   }
 };
 
 /**
- * Sends a password reset email to the given address.
+ * Sends a password reset email via Supabase Auth.
  */
 export const resetPassword = async (email: string): Promise<void> => {
   try {
-    await sendPasswordResetEmail(auth, email.trim());
+    const supabase = await getSupabaseClient();
+    const redirectTo =
+      typeof window !== 'undefined' ? window.location.origin : undefined;
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo,
+    });
+    if (error) {
+      throw error;
+    }
   } catch (err) {
-    throw new Error(formatFirebaseAuthError(err));
+    throw new Error(formatAuthError(err, 'email'));
   }
 };
 
 /**
- * Resends the email verification link for the currently signed-in user.
+ * Resends the email verification link for the signed-in user.
  */
-export const resendVerificationEmail = async (): Promise<void> => {
-  if (!auth.currentUser) {
+export const resendVerificationEmail = async (emailOverride?: string): Promise<void> => {
+  const targetEmail = emailOverride?.trim() || cachedCurrentUser?.email || '';
+  if (!targetEmail) {
     throw new Error('Sign in first to resend the verification email.');
   }
   try {
-    await sendEmailVerification(auth.currentUser);
+    const supabase = await getSupabaseClient();
+    const redirectTo =
+      typeof window !== 'undefined' ? window.location.origin : undefined;
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email: targetEmail,
+      options: { emailRedirectTo: redirectTo },
+    });
+    if (error) {
+      throw error;
+    }
   } catch (err) {
-    throw new Error(formatFirebaseAuthError(err));
+    throw new Error(formatAuthError(err, 'email'));
   }
 };
 
 /**
- * Reloads the signed-in user profile and forces a fresh ID token so Firestore picks up email_verified immediately.
+ * Refreshes the active Supabase session and fetches updated user metadata.
  */
-export const reloadCurrentUser = async (): Promise<User | null> => {
-  if (!auth.currentUser) return null;
-  await auth.currentUser.reload();
-  await auth.currentUser.getIdToken(true);
-  return auth.currentUser;
+export const reloadCurrentUser = async (): Promise<AuthUser | null> => {
+  const supabase = await getSupabaseClient();
+  await supabase.auth.refreshSession();
+  const { data } = await supabase.auth.getUser();
+  const session = await getSupabaseSession();
+  const mapped = mapSupabaseUserToAuthUser(data.user, Boolean(session));
+  cachedCurrentUser = mapped;
+  return mapped;
 };
 
 export const getAccessToken = (): string | null => {
   return cachedAccessToken;
 };
 
-export const getCurrentUser = (): User | null => {
-  return auth.currentUser;
+export const getCurrentUser = (): AuthUser | null => {
+  return cachedCurrentUser;
 };
 
 export const logout = async (): Promise<void> => {
   cachedAccessToken = null;
-  clearPendingRedirectState();
-  await auth.signOut();
+  cachedCurrentUser = null;
+  try {
+    const supabase = await getSupabaseClient();
+    await supabase.auth.signOut();
+  } catch {
+    // Ignore sign-out errors if client wasn't initialized yet
+  }
 };

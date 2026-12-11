@@ -7,7 +7,7 @@ import {
   Kanban,
   Zap,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
+import type { AuthUser as User } from '../types/auth';
 import { ReelsResearchFeedView } from './ReelsResearchFeedView';
 import { VaultHookBankView, type QuickPickSubjectChip } from './VaultHookBankView';
 import { ReferenceVaultView } from './ReferenceVaultView';

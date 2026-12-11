@@ -10,10 +10,10 @@ import {
   ExternalLink,
   Clock,
 } from 'lucide-react';
-import firebaseConfig from '../../firebase-applet-config.json';
 import heroCinemaImage from '../assets/images/revenco_cinema_hero_1795604356647.jpg';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { useLanguage } from '../i18n/LanguageContext';
+import type { EmailRegisterOutcome } from './landing/AuthModal';
 
 import { buildStandaloneGoogleSignInUrl, isRunningInsideIframe } from '../lib/googleAuthUtils';
 
@@ -30,7 +30,11 @@ interface AuthLandingViewProps {
   onGoogleSignInRedirect: () => Promise<void>;
   onGuestSignIn: () => Promise<void>;
   onEmailSignIn: (email: string, password: string) => Promise<void>;
-  onEmailRegister: (name: string, email: string, password: string) => Promise<void>;
+  onEmailRegister: (
+    name: string,
+    email: string,
+    password: string
+  ) => Promise<EmailRegisterOutcome | void>;
   onResetPassword: (email: string) => Promise<void>;
 }
 
@@ -64,6 +68,7 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const [signupNotice, setSignupNotice] = useState<string | null>(null);
 
   const inIframe = isRunningInsideIframe();
   const resolvedStandaloneUrl =
@@ -73,22 +78,20 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
       : '?ytm_google_auth=signin');
   const showNewTabFallback = inIframePopupBlocked || inIframe;
   const busy = isSigningIn || isSubmitting || isStartingGuest;
-  const isEmailDisabledError = Boolean(
-    localError && localError.toLowerCase().includes('firebase console')
-  );
-  const firebaseProvidersUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 
   const switchMode = (next: 'login' | 'register') => {
     setMode(next);
     setShowReset(false);
     setLocalError(null);
     setResetNotice(null);
+    setSignupNotice(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
     setResetNotice(null);
+    setSignupNotice(null);
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !trimmedEmail.includes('@')) {
@@ -128,7 +131,13 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
     setIsSubmitting(true);
     try {
       if (mode === 'register') {
-        await onEmailRegister(fullName.trim(), trimmedEmail, password);
+        const result = await onEmailRegister(fullName.trim(), trimmedEmail, password);
+        if (result?.needsEmailConfirmation) {
+          setSignupNotice(
+            result.message ||
+              `Account created! Check ${trimmedEmail} for your confirmation link, then log in.`
+          );
+        }
       } else {
         await onEmailSignIn(trimmedEmail, password);
       }
@@ -505,60 +514,19 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
                   {localError && (
                     <div
                       role="alert"
-                      className="p-3.5 text-xs text-[#FCA5A5] bg-[#EF4444]/10 border border-[#EF4444]/30 rounded-md leading-relaxed space-y-2.5"
+                      className="p-3.5 text-xs text-[#FCA5A5] bg-[#EF4444]/10 border border-[#EF4444]/30 rounded-md leading-relaxed"
                     >
                       <p>{localError}</p>
-                      {isEmailDisabledError && (
-                        <div className="space-y-2.5 pt-1 border-t border-[#EF4444]/20">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => {
-                              setLocalError(null);
-                              void onGoogleSignIn();
-                            }}
-                            className="w-full min-h-[40px] px-3 py-2 text-xs font-semibold text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md transition-colors cursor-pointer disabled:opacity-50"
-                          >
-                            Continue with Google right now
-                          </button>
-                          <div className="text-[11px] text-[#D7E2E7] space-y-1">
-                            <p className="font-semibold text-[#F1F5F6]">
-                              To turn on Email &amp; Password in Firebase Console:
-                            </p>
-                            <ol className="list-decimal list-inside space-y-0.5 text-[#A2B3BC]">
-                              <li>
-                                Open project{' '}
-                                <span className="font-mono text-[#E2EBEE]">
-                                  {firebaseConfig.projectId}
-                                </span>
-                              </li>
-                              <li>
-                                Go to Build → Authentication → Sign-in method → Add new provider
-                              </li>
-                              <li>Select Email/Password, toggle Enable on, and click Save</li>
-                            </ol>
-                            <a
-                              href={firebaseProvidersUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 pt-1 font-semibold text-[#2BB3C0] hover:text-[#4AD1DF] underline"
-                            >
-                              Open Firebase Console Sign-in Methods
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
-                          </div>
-                        </div>
-                      )}
                     </div>
                   )}
 
-                  {resetNotice && (
+                  {(resetNotice || signupNotice) && (
                     <div
                       role="status"
                       className="p-3.5 text-xs text-[#6EE7B7] bg-[#10B981]/10 border border-[#10B981]/30 rounded-md flex items-start gap-2 leading-relaxed"
                     >
                       <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>{resetNotice}</span>
+                      <span>{resetNotice || signupNotice}</span>
                     </div>
                   )}
 

@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import type { Request } from 'express';
 import { db, isCloudSqlConfigured } from './index.ts';
 import { userProfiles, users } from './schema.ts';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { verifySupabaseToken } from '../lib/supabaseAdmin.ts';
 import {
   buildGlobalCreatorContextBlock,
   CREATOR_PROFILE_HEADER,
@@ -249,7 +249,7 @@ export async function resolveUserAIContext(req: Request): Promise<ResolvedCreato
     const token = authHeader.slice(7).trim();
     if (token.length > 20) {
       try {
-        const decoded = await adminAuth.verifyIdToken(token);
+        const decoded = await verifySupabaseToken(token);
         verifiedUid = decoded.uid;
         const dbProfile = await getUserProfile(decoded.uid);
         if (dbProfile?.aiContext && dbProfile.aiContext.nicheLabel) {

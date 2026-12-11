@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { aiFetch } from '../utils/aiClientUtils';
 import { ExternalLink, Loader2, LogOut, CheckCircle2, RefreshCw } from 'lucide-react';
-import type { User } from 'firebase/auth';
+import type { AuthUser as User } from '../types/auth';
 import { GoogleDocExportResult, ScriptBlueprint, StyleDNA } from '../types/script';
 import { extractGoogleDocId, isInsufficientScopeError } from '../utils/scriptUtils';
 import {

@@ -128,8 +128,9 @@ async function withBoardTestServer(
       return;
     }
     req.verifiedActor = {
-      kind: 'firebase',
+      kind: 'supabase',
       id: actorHeader,
+      uid: actorHeader,
       isAdmin: false,
     };
     next();

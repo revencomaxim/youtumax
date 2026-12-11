@@ -617,7 +617,8 @@ test('testActiveAiProvider pings gemini-4-hydrogen on Vertex Max Power, gemini-3
     isVerifiedAdminUser({
       email: 'maximrevencode@gmail.com',
       email_verified: true,
-      firebase: { sign_in_provider: 'google.com', identities: {} },
+      provider: 'google',
+      app_metadata: { provider: 'google' },
     }),
     true
   );
@@ -625,7 +626,9 @@ test('testActiveAiProvider pings gemini-4-hydrogen on Vertex Max Power, gemini-3
     isVerifiedAdminUser({
       email: 'maximrevencode@gmail.com',
       email_verified: true,
-      firebase: { sign_in_provider: 'anonymous', identities: {} },
+      is_anonymous: true,
+      provider: 'anonymous',
+      app_metadata: { provider: 'anonymous' },
     }),
     false
   );
@@ -633,7 +636,8 @@ test('testActiveAiProvider pings gemini-4-hydrogen on Vertex Max Power, gemini-3
     isVerifiedAdminUser({
       email: 'random-user@example.com',
       email_verified: true,
-      firebase: { sign_in_provider: 'google.com', identities: {} },
+      provider: 'google',
+      app_metadata: { provider: 'google' },
     }),
     false
   );

@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express';
 import { and, eq, inArray } from 'drizzle-orm';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { verifySupabaseToken } from '../lib/supabaseAdmin.ts';
 import { db, isCloudSqlConfigured } from '../db/index.ts';
 import { studioRecords } from '../db/schema.ts';
 import { getOrCreateUser } from '../db/users.ts';
@@ -84,13 +84,13 @@ function getConfiguredCacheTtlMs(): number {
   return DEFAULT_IG_METRICS_CACHE_TTL_MS;
 }
 
-async function resolveOptionalFirebaseUid(req: Request): Promise<string | null> {
+async function resolveOptionalUserUid(req: Request): Promise<string | null> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
   if (!idToken) return null;
   try {
-    const decoded = await adminAuth.verifyIdToken(idToken);
+    const decoded = await verifySupabaseToken(idToken);
     return decoded?.uid || null;
   } catch {
     return null;
@@ -393,7 +393,7 @@ async function persistRecordToStore(
   }
 
   try {
-    await getOrCreateUser(bucketUid, `${bucketUid}@firebase.local`);
+    await getOrCreateUser(bucketUid, `${bucketUid}@users.local`);
     const nowIso = synced.updatedAt || new Date().toISOString();
     await db
       .insert(studioRecords)
@@ -783,7 +783,7 @@ export function startInstagramEnrichmentScheduler(): void {
 export async function resolveEnrichmentBucket(
   req: Request
 ): Promise<{ bucketUid: string }> {
-  const uid = await resolveOptionalFirebaseUid(req);
+  const uid = await resolveOptionalUserUid(req);
   return {
     bucketUid: uid || SHARED_PUBLIC_BUCKET_UID,
   };

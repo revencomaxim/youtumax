@@ -1,22 +1,5 @@
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocFromCache,
-  getDocs,
-  getDocsFromCache,
-  query,
-  Timestamp,
-  where,
-} from 'firebase/firestore';
-import type { User } from 'firebase/auth';
-import {
-  auth,
-  db,
-  isFirestoreQuotaError,
-  isFirestoreQuotaPausedToday,
-  pauseFirestoreForToday,
-} from './firebase';
+import type { AuthUser as User } from '../types/auth';
+import { getSupabaseAccessToken } from './supabaseClient';
 import {
   BrainstormSession,
   CalendarPlanItem,
@@ -37,6 +20,7 @@ import {
   StyleDNA,
   VideoAnalysisResult,
 } from '../types/script';
+import type { InstagramReelContextRecord } from '../utils/instagramPulseUtils';
 import { sanitizeProductionBoardForSync } from '../utils/storyboardUtils';
 import {
   saveBlueprintThumbnailsToDb,
@@ -136,11 +120,11 @@ function stripUndefinedDeep<T>(value: T): T {
 }
 
 async function getAuthToken(): Promise<string> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Sign in required for Cloud SQL sync.');
+  const token = await getSupabaseAccessToken();
+  if (!token) {
+    throw new Error('Sign in required for studio cloud sync.');
   }
-  return user.getIdToken();
+  return token;
 }
 
 async function cloudSqlFetch<T>(
@@ -579,6 +563,18 @@ export async function deleteVaultItemFromCloud(_uid: string, itemId: string): Pr
   await deleteRecord('vaultItems', toSafeDocId(itemId, 'vault'));
 }
 
+export async function saveInstagramReelContextToCloud(
+  _uid: string,
+  record: InstagramReelContextRecord
+): Promise<void> {
+  const safeId = toSafeDocId(record.shortcode || record.permalink || record.reelId, 'igreel');
+  await upsertRecord('instagramReels', safeId, {
+    ...record,
+    id: safeId,
+    updatedAt: record.updatedAt || new Date().toISOString(),
+  });
+}
+
 export interface StudioCloudCallbacks {
   onScripts: (scripts: ScriptBlueprint[]) => void;
   onStyles: (styles: StyleDNA[]) => void;
@@ -600,6 +596,7 @@ export interface StudioCloudCallbacks {
   onBrandProfiles?: (brands: BrandProfile[]) => void;
   onAiBoards?: (boards: AiBoard[]) => void;
   onVaultItems?: (items: VaultItem[]) => void;
+  onInstagramReelContexts?: (records: InstagramReelContextRecord[]) => void;
   onCreatorProfile?: (profile: CreatorProfile | null) => void;
   onWorkspaceSettings: (settings: WorkspaceCloudState | null) => void;
   onError: (err: Error) => void;
@@ -614,24 +611,7 @@ interface BootstrapSnapshotResponse {
   totalRecords: number;
 }
 
-function firestoreValueToPlain(value: unknown): unknown {
-  if (value instanceof Timestamp) {
-    return value.toDate().toISOString();
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => firestoreValueToPlain(item));
-  }
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = firestoreValueToPlain(v);
-    }
-    return out;
-  }
-  return value;
-}
-
-const LEGACY_COLLECTIONS_TO_PRESERVE = [
+const STUDIO_COLLECTIONS_TO_SYNC = [
   'scripts',
   'styles',
   'brainstorms',
@@ -651,251 +631,8 @@ const LEGACY_COLLECTIONS_TO_PRESERVE = [
   'brandProfiles',
   'aiBoards',
   'vaultItems',
+  'instagramReels',
 ] as const;
-
-/**
- * Preserves any legacy Firestore records (from IndexedDB cache even if Firestore quota is paused,
- * or from Firestore server when available) into Cloud SQL without deleting or overwriting newer SQL rows.
- */
-async function backfillLegacyFirestoreToCloudSql(
-  uid: string,
-  existingBootstrap: BootstrapSnapshotResponse
-): Promise<boolean> {
-  const migrationKey = `mr_cloudsql_firestore_migrated_v1_${uid}`;
-  try {
-    if (typeof window !== 'undefined' && window.localStorage.getItem(migrationKey) === '1') {
-      return false;
-    }
-  } catch {
-    // ignore storage read errors
-  }
-
-  const existingIdsByCollection = new Map<string, Set<string>>();
-  for (const col of LEGACY_COLLECTIONS_TO_PRESERVE) {
-    const list = existingBootstrap.collections?.[col] || [];
-    existingIdsByCollection.set(
-      col,
-      new Set(list.map((item) => String(item.id || '')).filter(Boolean))
-    );
-  }
-  const existingMediaIds = new Set(
-    (existingBootstrap.carouselPhotos || []).map((p) => p.photoId).filter(Boolean)
-  );
-
-  const recordsToUpload: Array<{
-    collection: string;
-    recordId: string;
-    payload: Record<string, unknown>;
-  }> = [];
-  const mediaToUpload: Array<Omit<CarouselPhotoCloudRecord, 'updatedAt'>> = [];
-  let settingsToUpload: Record<string, unknown> | null = null;
-
-  const canReadServer = !isFirestoreQuotaPausedToday();
-  let hitQuota = false;
-
-  for (const col of LEGACY_COLLECTIONS_TO_PRESERVE) {
-    const colQuery = query(collection(db, 'users', uid, col), where('ownerId', '==', uid));
-    let docs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
-    try {
-      const cachedSnap = await getDocsFromCache(colQuery);
-      docs = cachedSnap.docs;
-    } catch {
-      // ignore cache miss
-    }
-    if (docs.length === 0 && canReadServer && !hitQuota) {
-      try {
-        const serverSnap = await getDocs(colQuery);
-        docs = serverSnap.docs;
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) {
-          hitQuota = true;
-          pauseFirestoreForToday();
-        }
-      }
-    }
-
-    const existingIds = existingIdsByCollection.get(col) || new Set<string>();
-    for (const d of docs) {
-      if (existingIds.has(d.id)) continue;
-      const plain = firestoreValueToPlain(d.data()) as Record<string, unknown>;
-      if (col === 'scripts') {
-        plain.studioSetup = {
-          framingAndLighting: String(plain.framingAndLighting || ''),
-          bRollNeeded: String(plain.bRollNeeded || ''),
-        };
-      } else if (col === 'productionBoards') {
-        if (plain.frameGroupsJson && typeof plain.frameGroupsJson === 'string') {
-          try {
-            plain.frameGroups = JSON.parse(plain.frameGroupsJson);
-          } catch {
-            // ignore
-          }
-        }
-        if (plain.framesJson && typeof plain.framesJson === 'string') {
-          try {
-            plain.frames = JSON.parse(plain.framesJson);
-          } catch {
-            // ignore
-          }
-        }
-      } else if (col === 'scenePlans') {
-        if (plain.shotsJson && typeof plain.shotsJson === 'string') {
-          try {
-            plain.shots = JSON.parse(plain.shotsJson);
-          } catch {
-            // ignore
-          }
-        }
-      } else if (col === 'carousels' && Array.isArray(plain.slides)) {
-        const slideOrder = Array.isArray(plain.slideOrder) ? (plain.slideOrder as string[]) : undefined;
-        plain.slides = applySlideOrder(plain.slides as CarouselDeck['slides'], slideOrder);
-      }
-      recordsToUpload.push({
-        collection: col,
-        recordId: d.id,
-        payload: { ...plain, id: d.id },
-      });
-    }
-  }
-
-  // Legacy carousel photos
-  const photosQuery = query(collection(db, 'users', uid, 'carouselPhotos'), where('ownerId', '==', uid));
-  let photoDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
-  try {
-    const cachedPhotos = await getDocsFromCache(photosQuery);
-    photoDocs = cachedPhotos.docs;
-  } catch {
-    // ignore
-  }
-  if (photoDocs.length === 0 && canReadServer && !hitQuota) {
-    try {
-      const serverPhotos = await getDocs(photosQuery);
-      photoDocs = serverPhotos.docs;
-    } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        hitQuota = true;
-        pauseFirestoreForToday();
-      }
-    }
-  }
-  for (const d of photoDocs) {
-    const data = firestoreValueToPlain(d.data()) as Record<string, unknown>;
-    const photoId = String(data.photoId || d.id);
-    if (existingMediaIds.has(photoId)) continue;
-    const dataUrl = String(data.dataUrl || '');
-    if (!dataUrl.startsWith('data:image/')) continue;
-    mediaToUpload.push({
-      photoId,
-      fileName: String(data.fileName || 'slide-photo.webp'),
-      mimeType:
-        data.mimeType === 'image/jpeg' || data.mimeType === 'image/png'
-          ? data.mimeType
-          : 'image/webp',
-      width: Number(data.width) || 1080,
-      height: Number(data.height) || 1350,
-      byteSize: Number(data.byteSize) || dataUrl.length,
-      dataUrl,
-    });
-  }
-
-  // Legacy workspace settings
-  if (!existingBootstrap.settings) {
-    const settingsRef = doc(db, 'users', uid, 'settings', 'workspace');
-    let rawSettings: Record<string, unknown> | null = null;
-    try {
-      const cached = await getDocFromCache(settingsRef);
-      if (cached.exists()) {
-        rawSettings = firestoreValueToPlain(cached.data()) as Record<string, unknown>;
-      }
-    } catch {
-      // ignore
-    }
-    if (!rawSettings && canReadServer && !hitQuota) {
-      try {
-        const snap = await getDoc(settingsRef);
-        if (snap.exists()) {
-          rawSettings = firestoreValueToPlain(snap.data()) as Record<string, unknown>;
-        }
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) {
-          hitQuota = true;
-          pauseFirestoreForToday();
-        }
-      }
-    }
-    if (rawSettings) {
-      settingsToUpload = {
-        productionSettings: sanitizeProductionSettings({
-          videosDone: Number(rawSettings.videosDone ?? 0),
-          videoGoalTarget: Number(rawSettings.videoGoalTarget ?? 30),
-          seriesModeEnabled: Boolean(rawSettings.seriesModeEnabled),
-          seriesTotal: Number(rawSettings.seriesTotal ?? 30),
-        }),
-        activeStyleId: String(rawSettings.activeStyleId || ''),
-        activeScriptId: String(rawSettings.activeScriptId || ''),
-        activeCarouselDeckId: String(rawSettings.activeCarouselDeckId || ''),
-        ultraEcoMode:
-          typeof rawSettings.ultraEcoMode === 'boolean' ? rawSettings.ultraEcoMode : true,
-        ...(rawSettings.reasoningLevel ? { reasoningLevel: rawSettings.reasoningLevel } : {}),
-        browserAlertsEnabled: Boolean(rawSettings.browserAlertsEnabled),
-        autoDocSyncEnabled: Boolean(rawSettings.autoDocSyncEnabled),
-        autoImageSyncEnabled: rawSettings.autoImageSyncEnabled !== false,
-        carouselFavorites: sanitizeCarouselFavorites({
-          fonts: rawSettings.favoriteFonts,
-          colorCombos: rawSettings.favoriteColorCombos,
-          stylePresets: rawSettings.favoriteStylePresets,
-        }),
-        lastActivity: (rawSettings.lastActivity as ResumeActivityRecord | null) ?? null,
-        exportHistory: Array.isArray(rawSettings.exportHistory) ? rawSettings.exportHistory : [],
-        updatedAt: String(rawSettings.updatedAt || new Date().toISOString()),
-      };
-    }
-  }
-
-  let uploadedAny = false;
-  if (recordsToUpload.length > 0 || mediaToUpload.length > 0 || settingsToUpload) {
-    // Upload in bounded chunks so big workspaces migrate reliably
-    for (let i = 0; i < recordsToUpload.length; i += 200) {
-      await cloudSqlFetch('/api/studio-sync/batch-upsert', {
-        method: 'POST',
-        body: {
-          records: recordsToUpload.slice(i, i + 200),
-        },
-      });
-      uploadedAny = true;
-    }
-    for (let i = 0; i < mediaToUpload.length; i += 15) {
-      await cloudSqlFetch('/api/studio-sync/batch-upsert', {
-        method: 'POST',
-        body: {
-          media: mediaToUpload.slice(i, i + 15),
-        },
-      });
-      uploadedAny = true;
-    }
-    if (settingsToUpload) {
-      await cloudSqlFetch('/api/studio-sync/batch-upsert', {
-        method: 'POST',
-        body: {
-          settings: settingsToUpload,
-        },
-      });
-      uploadedAny = true;
-    }
-  }
-
-  if (!hitQuota) {
-    try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(migrationKey, '1');
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  return uploadedAny;
-}
 
 function normalizeWorkspaceSettings(
   data: Record<string, unknown> | null
@@ -1010,6 +747,7 @@ export function subscribeToUserCloudData(
       brandProfiles: [],
       aiBoards: [],
       vaultItems: [],
+      instagramReels: [],
     },
     settings: null,
     carouselPhotos: [],
@@ -1082,12 +820,15 @@ export function subscribeToUserCloudData(
           rawList.map((v) => sanitizeVaultItemForCloud(v as unknown as VaultItem))
         );
         break;
+      case 'instagramReels':
+        callbacks.onInstagramReelContexts?.(rawList as unknown as InstagramReelContextRecord[]);
+        break;
     }
   };
 
   const emitAll = (snap: BootstrapSnapshotResponse) => {
     currentSnapshot = snap;
-    for (const col of LEGACY_COLLECTIONS_TO_PRESERVE) {
+    for (const col of STUDIO_COLLECTIONS_TO_SYNC) {
       emitCollection(col);
     }
     callbacks.onWorkspaceSettings(normalizeWorkspaceSettings(snap.settings));
@@ -1097,16 +838,9 @@ export function subscribeToUserCloudData(
     callbacks.onCarouselPhotos?.(snap.carouselPhotos || []);
   };
 
-  const fetchBootstrap = async (runLegacyMigration: boolean) => {
+  const fetchBootstrap = async () => {
     if (closed) return;
-    let snap = await cloudSqlFetch<BootstrapSnapshotResponse>('/api/studio-sync/bootstrap');
-    if (closed) return;
-    if (runLegacyMigration) {
-      const migrated = await backfillLegacyFirestoreToCloudSql(uid, snap).catch(() => false);
-      if (migrated && !closed) {
-        snap = await cloudSqlFetch<BootstrapSnapshotResponse>('/api/studio-sync/bootstrap');
-      }
-    }
+    const snap = await cloudSqlFetch<BootstrapSnapshotResponse>('/api/studio-sync/bootstrap');
     if (!closed) {
       emitAll(snap);
     }
@@ -1160,7 +894,7 @@ export function subscribeToUserCloudData(
             mediaId?: string;
           };
           if (msg.type === 'sync:refresh') {
-            void fetchBootstrap(false).catch(() => {});
+            void fetchBootstrap().catch(() => {});
             return;
           }
           if (msg.type === 'profile:upsert' && msg.profile) {
@@ -1224,7 +958,7 @@ export function subscribeToUserCloudData(
         const delayMs = Math.min(15_000, 1200 * Math.pow(1.6, reconnectAttempt++));
         reconnectTimer = window.setTimeout(() => {
           if (closed) return;
-          void fetchBootstrap(false).catch(() => {});
+          void fetchBootstrap().catch(() => {});
           void connectWebSocket();
         }, delayMs);
       };
@@ -1242,12 +976,12 @@ export function subscribeToUserCloudData(
     }
   };
 
-  void fetchBootstrap(true)
+  void fetchBootstrap()
     .then(() => connectWebSocket())
     .catch((err) => {
       if (!closed) {
         callbacks.onError(
-          err instanceof Error ? err : new Error('Failed to connect to Cloud SQL sync.')
+          err instanceof Error ? err : new Error('Failed to connect to studio cloud sync.')
         );
       }
     });

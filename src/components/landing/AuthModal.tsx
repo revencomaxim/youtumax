@@ -8,7 +8,6 @@ import {
   Loader2,
   X,
 } from 'lucide-react';
-import firebaseConfig from '../../../firebase-applet-config.json';
 import { GoogleSignInButton } from '../GoogleSignInButton';
 import { buildStandaloneGoogleSignInUrl, isRunningInsideIframe } from '../../lib/googleAuthUtils';
 
@@ -16,6 +15,11 @@ export interface AuthModalPlan {
   tier: string;
   billingCycle: 'monthly' | 'yearly';
   priceLabel: string;
+}
+
+export interface EmailRegisterOutcome {
+  needsEmailConfirmation?: boolean;
+  message?: string;
 }
 
 export interface AuthModalProps {
@@ -33,7 +37,11 @@ export interface AuthModalProps {
   onGoogleSignIn: () => Promise<void>;
   onGoogleSignInRedirect: () => Promise<void>;
   onEmailSignIn: (email: string, password: string) => Promise<void>;
-  onEmailRegister: (name: string, email: string, password: string) => Promise<void>;
+  onEmailRegister: (
+    name: string,
+    email: string,
+    password: string
+  ) => Promise<EmailRegisterOutcome | void>;
   onResetPassword: (email: string) => Promise<void>;
   onAuthSuccess?: () => void;
 }
@@ -75,6 +83,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const [signupNotice, setSignupNotice] = useState<string | null>(null);
 
   const inIframe = isRunningInsideIframe();
   const resolvedStandaloneUrl =
@@ -86,10 +95,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const busy = isSigningIn || isSubmitting;
 
   const displayError = localError || authError;
-  const isEmailDisabledError = Boolean(
-    displayError && displayError.toLowerCase().includes('firebase console')
-  );
-  const firebaseProvidersUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 
   // Lock background page scroll while modal is open and restore cleanly on close
   useEffect(() => {
@@ -132,6 +137,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setShowReset(false);
       setLocalError(null);
       setResetNotice(null);
+      setSignupNotice(null);
       setIsSubmitting(false);
     }
   }, [open]);
@@ -142,6 +148,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setShowReset(false);
     setLocalError(null);
     setResetNotice(null);
+    setSignupNotice(null);
     onClearError?.();
     onModeChange(nextMode);
   };
@@ -150,6 +157,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     e.preventDefault();
     setLocalError(null);
     setResetNotice(null);
+    setSignupNotice(null);
     onClearError?.();
 
     const trimmedEmail = email.trim();
@@ -184,7 +192,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setIsSubmitting(true);
     try {
       if (mode === 'signup') {
-        await onEmailRegister(fullName.trim(), trimmedEmail, password);
+        const result = await onEmailRegister(fullName.trim(), trimmedEmail, password);
+        if (result?.needsEmailConfirmation) {
+          setSignupNotice(
+            result.message ||
+              `Account created! Check ${trimmedEmail} for your confirmation link, then sign in.`
+          );
+          return;
+        }
       } else {
         await onEmailSignIn(trimmedEmail, password);
       }
@@ -477,28 +492,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </button>
                 )
               )}
-              {isEmailDisabledError && (
-                <a
-                  href={firebaseProvidersUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-semibold text-amber-300 underline hover:text-amber-200"
-                >
-                  <span>Enable Email/Password in Firebase Console</span>
-                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                </a>
-              )}
             </div>
           )}
 
-          {/* Password Reset Notice */}
-          {resetNotice && (
+          {/* Password Reset or Sign-Up Confirmation Notice */}
+          {(resetNotice || signupNotice) && (
             <div
               role="status"
               className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs leading-relaxed text-emerald-300"
             >
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{resetNotice}</span>
+              <span>{resetNotice || signupNotice}</span>
             </div>
           )}
 

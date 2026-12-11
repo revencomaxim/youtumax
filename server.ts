@@ -288,7 +288,7 @@ import {
   savePersistedServerAiProvider,
   savePersistedServerVertexPowerMode,
 } from './src/services/aiProviderConfig.ts';
-import { adminAuth } from './src/lib/firebase-admin.ts';
+import { getSupabasePublicConfig, verifySupabaseToken } from './src/lib/supabaseAdmin.ts';
 import { and, eq } from 'drizzle-orm';
 import { closeDatabasePool, db, isCloudSqlConfigured } from './src/db/index.ts';
 import { studioRecords } from './src/db/schema.ts';
@@ -1270,8 +1270,8 @@ async function createServer() {
       return { status: 'unauthenticated' };
     }
     try {
-      const decoded = await adminAuth.verifyIdToken(idToken);
-      if (!decoded || decoded.firebase?.sign_in_provider === 'anonymous') {
+      const decoded = await verifySupabaseToken(idToken);
+      if (!decoded || decoded.is_anonymous) {
         return { status: 'unauthenticated' };
       }
       if (!isVerifiedAdminUser(decoded)) {
@@ -1589,6 +1589,19 @@ async function createServer() {
       const { status, message } = formatErrorMessage(err);
       return res.status(status).json({ error: message });
     }
+  });
+
+  // Public Supabase Auth runtime config hydrated from Doppler (never exposes secret/service_role keys)
+  app.get('/api/auth/public-config', (_req, res) => {
+    const result = getSupabasePublicConfig();
+    if (!result.configured) {
+      return res.status(500).json({ error: result.error });
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      supabaseUrl: result.config.supabaseUrl,
+      supabaseAnonKey: result.config.supabaseAnonKey,
+    });
   });
 
   // Temporary 30-minute Guest Sandbox Session API
@@ -11639,10 +11652,10 @@ MANDATORY RESPONSE RULES:
           writeStreamEvent({ type: 'step', step });
         },
         onPersistCreatorMemory: async (updatedStore) => {
-          const verifiedActor = (req as { verifiedActor?: { kind: string; uid?: string } }).verifiedActor;
+          const verifiedActor = (req as { verifiedActor?: { kind: string; uid?: string; id?: string } }).verifiedActor;
           const verifiedUid =
-            verifiedActor?.kind === 'firebase' && verifiedActor.uid
-              ? verifiedActor.uid
+            verifiedActor?.kind === 'supabase' && (verifiedActor.uid || verifiedActor.id)
+              ? verifiedActor.uid || verifiedActor.id || null
               : getRequestCreatorContext()?.userUid || null;
           if (!verifiedUid || !isCloudSqlConfigured()) return;
           try {
@@ -11701,10 +11714,10 @@ MANDATORY RESPONSE RULES:
             skipAiMerge: true,
           });
           syncedCreatorMemory = merged.memory;
-          const verifiedActor = (req as { verifiedActor?: { kind: string; uid?: string } }).verifiedActor;
+          const verifiedActor = (req as { verifiedActor?: { kind: string; uid?: string; id?: string } }).verifiedActor;
           const verifiedUid =
-            verifiedActor?.kind === 'firebase' && verifiedActor.uid
-              ? verifiedActor.uid
+            verifiedActor?.kind === 'supabase' && (verifiedActor.uid || verifiedActor.id)
+              ? verifiedActor.uid || verifiedActor.id || null
               : getRequestCreatorContext()?.userUid || null;
           if (verifiedUid && isCloudSqlConfigured()) {
             try {
@@ -12501,7 +12514,7 @@ Return JSON with:
     entry: WorkspaceAgentKeyRecord
   ): Promise<void> {
     if (isCloudSqlConfigured()) {
-      await getOrCreateUser(uid, email || `${uid}@firebase.local`);
+      await getOrCreateUser(uid, email || `${uid}@users.local`);
       await db
         .insert(studioRecords)
         .values({

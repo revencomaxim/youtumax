@@ -7,6 +7,7 @@ export interface GoogleAuthErrorMeta {
   isPopupBlocked: boolean;
   isPopupClosedByUser: boolean;
   inIframe: boolean;
+  authUrl?: string;
 }
 
 export class GoogleAuthFlowError extends Error {
@@ -14,6 +15,7 @@ export class GoogleAuthFlowError extends Error {
   readonly isPopupBlocked: boolean;
   readonly isPopupClosedByUser: boolean;
   readonly inIframe: boolean;
+  readonly authUrl?: string;
 
   constructor(message: string, meta: GoogleAuthErrorMeta) {
     super(message);
@@ -22,6 +24,7 @@ export class GoogleAuthFlowError extends Error {
     this.isPopupBlocked = meta.isPopupBlocked;
     this.isPopupClosedByUser = meta.isPopupClosedByUser;
     this.inIframe = meta.inIframe;
+    this.authUrl = meta.authUrl;
   }
 }
 
@@ -181,57 +184,75 @@ export function parsePendingRedirect(
   }
 }
 
-export function formatFirebaseAuthErrorMessage(
+export function formatSupabaseAuthErrorMessage(
   error: unknown,
   context: 'google' | 'email' = 'email',
   options?: { inIframe?: boolean }
 ): string {
   const code = extractAuthErrorCode(error);
   const rawMessage = extractAuthErrorMessage(error);
-  const upperRaw = rawMessage.toUpperCase();
+  const lowerRaw = rawMessage.toLowerCase();
 
   if (isStorageBlockedError(error)) {
     return 'Browser storage was blocked during sign-in. Disable Private Browsing or open YouTuMax in a normal browser tab and try again.';
   }
 
-  if (
-    code === 'auth/operation-not-allowed' ||
-    upperRaw.includes('PASSWORD_LOGIN_DISABLED') ||
-    upperRaw.includes('OPERATION_NOT_ALLOWED')
-  ) {
-    return 'Email & password sign-in is disabled in Firebase Console for this project. Use "Continue with Google" to create or access your account right away, or enable Email/Password in Firebase Console.';
-  }
-
   if (isPopupBlockedError(error)) {
     if (options?.inIframe) {
-      return 'Your browser blocked the sign-in popup inside this embedded preview. Use "Open Google Sign-In in New Tab" below—no popup required.';
+      return 'Google Sign-In requires a top-level browser tab in this preview. Click "Open Google Sign-In in New Tab" below to finish signing in.';
     }
-    return 'Your browser blocked the sign-in popup. Use "Sign in in this tab (no popup)" below to continue.';
+    return 'Your browser blocked the sign-in window. Click "Sign in in this tab" below to continue.';
   }
 
   if (isPopupClosedByUserError(error)) {
     return 'Google sign-in window was closed before completing.';
   }
 
+  if (
+    lowerRaw.includes('invalid login credentials') ||
+    lowerRaw.includes('invalid_credentials')
+  ) {
+    return 'Incorrect email or password. Double-check your credentials or use Forgot Password.';
+  }
+  if (lowerRaw.includes('email not confirmed')) {
+    return 'Please confirm your email address first using the link sent to your inbox, then sign in.';
+  }
+  if (
+    lowerRaw.includes('user already registered') ||
+    lowerRaw.includes('already been registered')
+  ) {
+    return 'An account with this email already exists. Switch to Sign In or reset your password.';
+  }
+  if (lowerRaw.includes('password should be at least') || lowerRaw.includes('weak_password')) {
+    return 'Password must be at least 6 characters long.';
+  }
+  if (lowerRaw.includes('unable to validate email address') || lowerRaw.includes('invalid email')) {
+    return 'Please enter a valid email address.';
+  }
+  if (lowerRaw.includes('email rate limit') || lowerRaw.includes('too many requests')) {
+    return 'Too many attempts. Wait a moment and try again.';
+  }
+  if (lowerRaw.includes('provider is not enabled') || lowerRaw.includes('unsupported provider')) {
+    return context === 'google'
+      ? 'Google OAuth provider is not enabled yet in Supabase Authentication settings.'
+      : 'Email sign-in is not enabled yet in Supabase Authentication settings.';
+  }
+
   switch (code) {
     case 'auth/email-already-in-use':
-      return 'An account with this email already exists. Switch to Log In or reset your password.';
+      return 'An account with this email already exists. Switch to Sign In or reset your password.';
     case 'auth/invalid-email':
       return 'Please enter a valid email address.';
     case 'auth/weak-password':
       return 'Password must be at least 6 characters long.';
     case 'auth/invalid-credential':
-      if (context === 'google') {
-        return 'Google sign-in credential could not be verified. Tap "Continue with Google" again or sign in using the same-tab option below.';
-      }
-      return 'Incorrect email or password. Double-check your credentials or use Forgot Password.';
     case 'auth/wrong-password':
     case 'auth/user-not-found':
-      return 'Incorrect email or password. Double-check your credentials or use Forgot Password.';
+      return context === 'google'
+        ? 'Google sign-in credential could not be verified. Tap "Continue with Google" again.'
+        : 'Incorrect email or password. Double-check your credentials or use Forgot Password.';
     case 'auth/too-many-requests':
       return 'Too many attempts. Wait a moment and try again.';
-    case 'auth/unauthorized-domain':
-      return 'This domain is not yet authorized in Firebase Authentication. Add this domain under Firebase Console → Authentication → Settings → Authorized domains.';
     case 'auth/network-request-failed':
       return 'Network error while connecting to authentication service. Check your connection and try again.';
     default:
@@ -241,6 +262,8 @@ export function formatFirebaseAuthErrorMessage(
       return 'Authentication could not be completed. Please try again.';
   }
 }
+
+export const formatFirebaseAuthErrorMessage = formatSupabaseAuthErrorMessage;
 
 export function createGoogleFlowError(
   error: unknown,

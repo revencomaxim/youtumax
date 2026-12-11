@@ -1,4 +1,4 @@
-import type { DecodedIdToken } from 'firebase-admin/auth';
+import type { AuthenticatedUser } from '../lib/supabaseAdmin.ts';
 import { getPersistentAiCache, setPersistentAiCache } from '../db/aiCacheRepo.ts';
 import {
   getActiveServerAiProvider,
@@ -30,16 +30,25 @@ export function parseAdminEmailAllowlist(
   return Array.from(new Set([...DEFAULT_ADMIN_EMAILS, ...parsed]));
 }
 
+export interface AdminUserCandidate extends Partial<AuthenticatedUser> {
+  email_confirmed_at?: string | null;
+}
+
 export function isVerifiedAdminUser(
-  decodedToken: Partial<DecodedIdToken> | null | undefined,
+  user: AdminUserCandidate | null | undefined,
   env: Record<string, string | undefined> = process.env as Record<string, string | undefined>
 ): boolean {
-  if (!decodedToken || typeof decodedToken !== 'object') return false;
-  const signInProvider = decodedToken.firebase?.sign_in_provider;
-  if (signInProvider === 'anonymous') return false;
-  const email = typeof decodedToken.email === 'string' ? decodedToken.email.trim().toLowerCase() : '';
+  if (!user || typeof user !== 'object') return false;
+  const appProvider =
+    typeof user.app_metadata?.provider === 'string' ? user.app_metadata.provider : undefined;
+  const provider = user.provider || appProvider;
+  if (user.is_anonymous === true || provider === 'anonymous') return false;
+  const email = typeof user.email === 'string' ? user.email.trim().toLowerCase() : '';
   if (!email) return false;
-  if (decodedToken.email_verified === false) return false;
+  if (user.email_verified === false) return false;
+  if ('email_confirmed_at' in user && !user.email_confirmed_at && user.email_verified !== true) {
+    return false;
+  }
   const allowlist = parseAdminEmailAllowlist(env);
   return allowlist.includes(email);
 }

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import type { IncomingMessage } from 'http';
 import type { Duplex } from 'stream';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { verifySupabaseToken } from '../lib/supabaseAdmin.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import { getOrCreateUser } from '../db/users.ts';
 import { isCloudSqlConfigured } from '../db/index.ts';
@@ -83,7 +83,7 @@ export function createStudioSyncRouter() {
 
   router.use(requireAuth);
 
-  // Sync Firebase Auth user into PostgreSQL `users` table
+  // Sync authenticated Supabase user into PostgreSQL `users` table
   router.post('/auth-sync', async (req: AuthRequest, res) => {
     try {
       const user = req.user;
@@ -514,7 +514,7 @@ export function createStudioSyncWebSocketServer() {
           return;
         }
         if (msg.type === 'auth' && typeof msg.token === 'string' && msg.token.trim()) {
-          const decoded = await adminAuth.verifyIdToken(msg.token.trim());
+          const decoded = await verifySupabaseToken(msg.token.trim());
           clearTimeout(authTimeout);
           if (entry.uid && entry.uid !== decoded.uid) {
             unregisterSyncSocket(entry);
