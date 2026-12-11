@@ -1359,9 +1359,27 @@ export function clearAiRouterSessionTelemetryForTests(): void {
   telemetryByScope.clear();
 }
 
-const sharedKeyPool = new GeminiKeyPool(
+let sharedKeyPool = new GeminiKeyPool(
   parseGeminiApiKeyPool(process.env as Record<string, string | undefined>)
 );
+let sharedKeyPoolSignature = parseGeminiApiKeyPool(
+  process.env as Record<string, string | undefined>
+).join('|');
+
+function getSharedKeyPool(
+  env: Record<string, string | undefined> = process.env as Record<string, string | undefined>
+): GeminiKeyPool {
+  if (env !== (process.env as Record<string, string | undefined>)) {
+    return new GeminiKeyPool(parseGeminiApiKeyPool(env));
+  }
+  const keys = parseGeminiApiKeyPool(env);
+  const sig = keys.join('|');
+  if (sig !== sharedKeyPoolSignature) {
+    sharedKeyPool = new GeminiKeyPool(keys);
+    sharedKeyPoolSignature = sig;
+  }
+  return sharedKeyPool;
+}
 const sdkClientCache = new Map<string, GoogleGenAI>();
 
 export function normalizeAiProviderMode(raw: unknown): AiProviderMode | null {
@@ -1708,10 +1726,7 @@ function resolveSharedApiKey(
   exclude = new Set<string>(),
   env: Record<string, string | undefined> = process.env as Record<string, string | undefined>
 ): string {
-  const pool =
-    env === (process.env as Record<string, string | undefined>)
-      ? sharedKeyPool
-      : new GeminiKeyPool(parseGeminiApiKeyPool(env));
+  const pool = getSharedKeyPool(env);
   const fromPool = pool.pickKey(Date.now(), exclude);
   if (fromPool) return fromPool;
   const fallback = (env.GEMINI_API_KEY || '').trim();
@@ -2020,9 +2035,10 @@ export async function executeRoutedGenerateContent<T = any>(
 
         if (classification.is429) {
           if (effectiveProvider === 'ai_studio' && !usedByok) {
-            sharedKeyPool.markRateLimited(apiKey, DEFAULT_MODEL_COOLDOWN_MS, nowFn());
+            const activePool = getSharedKeyPool();
+            activePool.markRateLimited(apiKey, DEFAULT_MODEL_COOLDOWN_MS, nowFn());
             // If the shared key pool has another healthy key not yet tried on this step, allow 1 fast retry
-            if (stepAttempt === 0 && sharedKeyPool.size() > triedSharedKeys.size) {
+            if (stepAttempt === 0 && activePool.size() > triedSharedKeys.size) {
               if (backoffDelayMs > 0) await sleep(backoffDelayMs);
               continue;
             }

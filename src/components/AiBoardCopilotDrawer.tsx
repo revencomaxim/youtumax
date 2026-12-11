@@ -33,6 +33,7 @@ import {
   Quote,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Terminal,
@@ -43,6 +44,16 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { AgentConfigPopover } from './agent/AgentConfigPopover';
+import { AgentToolsPopover, type AgentToolActionItem } from './agent/AgentToolsPopover';
+import {
+  type AgentPopoverKind,
+  countActiveToolsState,
+  hasNonDefaultAgentConfig,
+  insertComposerTriggerToken,
+  shouldShowLinkedContextStrip,
+  toggleAgentPopover,
+} from '../utils/aiAgentUiUtils';
 import {
   AiCustomSkill,
   BrandProfile,
@@ -705,12 +716,42 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
     el.style.height = 'auto';
     const { heightPx, overflowY } = computeAutoResizeHeight({
       scrollHeight: el.scrollHeight,
-      minHeight: 34,
-      maxHeight: 280,
+      minHeight: 36,
+      maxHeight: 112,
     });
     el.style.height = `${heightPx}px`;
     el.style.overflowY = overflowY;
   }, [draft, isOpen]);
+
+  const [activePopover, setActivePopover] = useState<AgentPopoverKind>(null);
+  const [ideasExpandedInChat, setIdeasExpandedInChat] = useState(false);
+
+  useEffect(() => {
+    if (!activePopover) return;
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setActivePopover(null);
+      }
+    };
+    const handlePointerDown = (ev: PointerEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (
+        target?.closest('[data-testid="ai-agent-config-popover"]') ||
+        target?.closest('[data-testid="ai-agent-tools-popover"]') ||
+        target?.closest('[data-testid="ai-agent-config-btn"]') ||
+        target?.closest('[data-testid="ai-agent-tools-btn"]')
+      ) {
+        return;
+      }
+      setActivePopover(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('pointerdown', handlePointerDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('pointerdown', handlePointerDown);
+    };
+  }, [activePopover]);
 
   const lastHandledModeReqRef = useRef<number | null>(null);
   useEffect(() => {
@@ -772,6 +813,7 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
       setDragOffsetPx(0);
       setIsDraggingSheet(false);
       closeDragRef.current = null;
+      setActivePopover(null);
     }
   }, [isOpen]);
 
@@ -1761,8 +1803,8 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
               }
               className={
                 isDesktopViewport
-                  ? `fixed inset-y-0 right-0 ${LAYER_CLASS.SIDE_DRAWER} w-full max-w-[440px] h-[100dvh] pt-[env(safe-area-inset-top,0px)] px-safe border-l border-white/[0.08] bg-[#111419]/95 backdrop-blur-md text-[#F3F4F6] flex flex-col shadow-[0_0_50px_rgba(0,0,0,0.65)] overflow-x-hidden`
-                  : `fixed inset-x-0 bottom-0 ${LAYER_CLASS.SIDE_DRAWER} w-full h-[92dvh] rounded-t-2xl border-t border-white/[0.08] bg-[#111419]/98 backdrop-blur-md text-[#F3F4F6] flex flex-col shadow-[0_-12px_48px_rgba(0,0,0,0.75)] overflow-x-hidden pb-[max(12px,env(safe-area-inset-bottom))]`
+                  ? `fixed inset-y-0 right-0 ${LAYER_CLASS.SIDE_DRAWER} w-full max-w-[440px] h-[100dvh] pt-[env(safe-area-inset-top,0px)] border-l border-white/[0.08] bg-[#111419] text-[#F3F4F6] flex flex-col shadow-[0_0_50px_rgba(0,0,0,0.65)] overflow-hidden`
+                  : `fixed inset-x-0 bottom-0 ${LAYER_CLASS.SIDE_DRAWER} w-full h-[92dvh] max-h-[92dvh] rounded-t-2xl border-t border-white/10 bg-[#111419] text-[#F3F4F6] flex flex-col shadow-[0_-12px_48px_rgba(0,0,0,0.75)] overflow-hidden`
               }
             >
               {/* Desktop Inner-Left Vertical Swipe Grab-Pill */}
@@ -1777,9 +1819,9 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
                   onPointerMove={handleCloseGrabPointerMove}
                   onPointerUp={handleCloseGrabPointerUp}
                   onPointerCancel={handleCloseGrabPointerUp}
-                  className="absolute left-0 inset-y-0 w-4 z-30 flex items-center justify-center cursor-ew-resize group touch-none select-none"
+                  className="absolute left-0 inset-y-0 w-3.5 z-20 flex items-center justify-center cursor-ew-resize group touch-none select-none"
                 >
-                  <span className="w-1 h-12 rounded-full bg-[#3A4754] group-hover:bg-[#E89D3C] transition-colors" />
+                  <span className="w-1 h-12 rounded-full bg-white/15 group-hover:bg-[#F59E0B] transition-colors" />
                 </div>
               ) : (
                 /* Mobile Top Horizontal Swipe Grab-Pill */
@@ -1792,9 +1834,9 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
                   onPointerMove={handleCloseGrabPointerMove}
                   onPointerUp={handleCloseGrabPointerUp}
                   onPointerCancel={handleCloseGrabPointerUp}
-                  className="w-full py-2.5 flex items-center justify-center cursor-ns-resize shrink-0 touch-none select-none"
+                  className="w-full pt-2 pb-1 flex items-center justify-center cursor-ns-resize shrink-0 touch-none select-none bg-[#111419]"
                 >
-                  <span className="w-11 h-1.5 rounded-full bg-[#4A5968]" />
+                  <span className="w-10 h-1 rounded-full bg-white/20" />
                 </div>
               )}
 
@@ -1806,384 +1848,155 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
         onChange={handleAttachFile}
       />
 
-      {/* Header: Translucent Darkroom Glass */}
-      <div className="pl-5 pr-4 py-3 border-b border-[#222B35] bg-[#0B0E11]/70 flex items-center justify-between gap-2 shrink-0 min-w-0">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <div className="w-8 h-8 rounded-lg border border-[#222B35] bg-[#13181E] flex items-center justify-center shrink-0 text-[#E89D3C]">
-            <Sparkles className="w-4 h-4" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span
-                data-testid="youtumax-copilot-title"
-                className="text-sm font-semibold tracking-tight text-[#F3F5F7] truncate"
-              >
-                AI Agent
-              </span>
-            </div>
-            <div className="text-[11px] text-[#8D99A6] truncate">
-              {isDiscoveryScopeActive
-                ? 'Discovery · Unbiased Research'
-                : creatorProfile?.brandIdentity?.brandName ||
-                  creatorProfile?.aiContext?.nicheLabel ||
-                  activeBrand?.name ||
-                  'Creator Studio'}
-            </div>
-          </div>
-        </div>
+      <div className="flex flex-col flex-1 min-h-0 bg-[#0B0D10]">
+        {/* 1-Row Slim Header */}
+        {(() => {
+          const configHasIndicator = hasNonDefaultAgentConfig({
+            focusPreset,
+            activeSkillId,
+            boardScope: effectiveBoardScope,
+            isDiscoveryScope: isDiscoveryScopeActive,
+          });
+          const memoryCount = countCreatorMemoryRules(creatorMemory);
+          return (
+            <div className="relative shrink-0 h-12 px-3 bg-[#111419] border-b border-white/[0.08] flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2 min-w-0 flex-1 pl-1">
+                <Sparkles className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                <span
+                  data-testid="youtumax-copilot-title"
+                  className="text-sm font-semibold tracking-tight text-[#F3F5F7] truncate"
+                >
+                  AI Agent
+                </span>
+              </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            data-testid="agent-new-chat-btn"
-            title="New chat thread"
-            aria-label="New AI Agent chat"
-            onClick={() => {
-              const fresh = createNewAgentThread({ userId, contextScope: 'auto' });
-              setThreads((prev) => {
-                const next = [fresh, ...prev];
-                saveAgentThreadsToStorage(userId, next, fresh.id);
-                return next;
-              });
-              setThreadId(fresh.id);
-              setMessages([]);
-              setRollingSummary('');
-              setContextScope('auto');
-              setErrorMsg(null);
-              setActiveTabId('contextual');
-              setHistoryOpen(false);
-              setMemoryOpen(false);
-            }}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-white/[0.08] bg-[#121417] text-[11px] font-medium text-zinc-200 hover:text-white hover:border-white/[0.20] transition-colors cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5 text-[#D6A662]" />
-            <span className="hidden sm:inline">New</span>
-          </button>
-          <button
-            type="button"
-            data-testid="agent-history-btn"
-            title="Chat thread history"
-            aria-label="Open chat history"
-            aria-expanded={historyOpen}
-            onClick={() => {
-              setHistoryOpen((v) => !v);
-              setMemoryOpen(false);
-            }}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
-              historyOpen
-                ? 'border-[#D6A662]/50 bg-[#D6A662]/10 text-[#D6A662]'
-                : 'border-white/[0.08] bg-[#121417] text-zinc-300 hover:text-white hover:border-white/[0.18]'
-            }`}
-          >
-            <History className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">History</span>
-          </button>
-          <button
-            type="button"
-            data-testid="agent-memory-btn"
-            title="Cross-session Agent Memory"
-            aria-label="Open Agent Memory"
-            aria-expanded={memoryOpen}
-            onClick={() => {
-              setMemoryOpen((v) => !v);
-              setHistoryOpen(false);
-              setConfirmClearMemory(false);
-            }}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
-              memoryOpen
-                ? 'border-[#D6A662]/50 bg-[#D6A662]/10 text-[#D6A662]'
-                : 'border-white/[0.08] bg-[#121417] text-zinc-300 hover:text-white hover:border-white/[0.18]'
-            }`}
-          >
-            <Brain className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Memory</span>
-            {countCreatorMemoryRules(creatorMemory) > 0 && (
-              <span className="px-1 py-0.2 rounded bg-white/[0.08] text-[9.5px] font-mono text-zinc-200 tabular-nums">
-                {countCreatorMemoryRules(creatorMemory)}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            aria-label="Close AI Agent"
-            onClick={onClose}
-            className="min-w-[34px] min-h-[34px] flex items-center justify-center p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05] transition-colors cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Quick Modes + Active Project Strip + Focus Selector */}
-      <div className="px-4 py-2 border-b border-white/[0.07] bg-[#0B0C0E] space-y-2 shrink-0 min-w-0">
-        <div
-          data-testid="copilot-quick-modes"
-          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 min-w-0"
-          role="group"
-          aria-label="AI Agent quick modes"
-        >
-          {COPILOT_QUICK_MODES.map((m) => {
-            const isActive = quickMode === m.id;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                data-testid={`copilot-mode-${m.id}`}
-                aria-pressed={isActive}
-                title={m.description}
-                onClick={() => {
-                  const nextMode = isActive ? 'general' : m.id;
-                  setQuickMode(nextMode);
-                  if (nextMode === 'hook-rewrite') setFocusPreset('hook-specialist');
-                  else if (nextMode === 'strategy') setFocusPreset('deep-strategist');
-                  else setFocusPreset('poppy-balanced');
-                }}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  isActive
-                    ? 'bg-[#D6A662] text-[#0B0C0E] border-[#D6A662] font-semibold'
-                    : 'bg-[#121417] text-zinc-300 border-white/[0.08] hover:border-white/[0.18] hover:text-white'
-                }`}
-              >
-                {m.shortLabel}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Active Project Context Strip */}
-        {activeProjectContext && contextScope !== 'discovery' && (
-          <div
-            data-testid="copilot-active-project-strip"
-            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#121417] text-[11px] min-w-0"
-          >
-            <div className="min-w-0 flex items-center gap-1.5 flex-1">
-              <Film className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
-              <span className="truncate font-medium text-zinc-200" title={activeProjectContext.title}>
-                {activeProjectContext.title}
-              </span>
-              <span className="font-mono text-[10px] text-zinc-500 shrink-0">
-                · {activeProjectContext.stageLabel}
-              </span>
-            </div>
-            {activeProjectContext.hasPopulatedScript && (
-              <button
-                type="button"
-                data-testid="copilot-audit-open-script-btn"
-                disabled={isSending}
-                onClick={() => {
-                  setQuickMode('director-audit');
-                  setContextScope('workspace');
-                  void handleSend(
-                    'Audit my currently open script beat by beat and tell me where viewers might drop off and how to fix each beat.',
-                    'director-audit'
-                  );
-                }}
-                className="px-2 py-0.5 rounded border border-white/[0.14] bg-white/[0.06] hover:bg-white/[0.12] text-zinc-100 text-[10px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-colors"
-              >
-                Audit Script
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Brand + AI Focus Mode + "+ Add Skill" Row */}
-        <div className="flex items-center gap-1.5 min-w-0">
-          {brands.length > 0 && onSelectBrand ? (
-            <select
-              aria-label="Agent Brand"
-              value={activeBrand?.id || ''}
-              onChange={(e) => onSelectBrand(e.target.value)}
-              className="text-[11px] font-medium px-2 py-1 rounded-lg border border-white/[0.08] bg-[#121417] text-zinc-200 max-w-[96px] truncate cursor-pointer focus:outline-none focus:border-white/[0.22]"
-            >
-              {brands.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          ) : null}
-
-          <select
-            aria-label="Agent Focus Mode"
-            value={activeSkillId ? `skill:${activeSkillId}` : focusPreset}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val === '__add_skill__') {
-                onOpenSkillTrainer?.();
-                return;
-              }
-              if (val.startsWith('skill:')) {
-                onSelectSkill?.(val.slice(6));
-              } else {
-                onSelectSkill?.(null);
-                setFocusPreset(val as ChatFocusPreset);
-              }
-            }}
-            className={`text-[11px] font-medium px-2 py-1 rounded-lg border bg-[#121417] text-zinc-200 flex-1 min-w-0 truncate cursor-pointer focus:outline-none ${
-              activeSkill ? 'border-[#D6A662]/50' : 'border-white/[0.08]'
-            }`}
-          >
-            <optgroup label="Core AI Focus Modes">
-              {FOCUS_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </optgroup>
-            {customSkills.length > 0 && (
-              <optgroup label="Researched Specialist Skills">
-                {customSkills.map((sk) => (
-                  <option key={sk.id} value={`skill:${sk.id}`}>
-                    ★ {sk.name} ({sk.scope === 'today' ? 'Today' : 'Expert'})
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            <option value="__add_skill__">+ Add / Research a New Skill...</option>
-          </select>
-
-          {onOpenSkillTrainer && (
-            <button
-              type="button"
-              data-testid="mr-copilot-add-skill-btn"
-              onClick={onOpenSkillTrainer}
-              title="Train & research a custom Specialist Skill"
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium shrink-0 cursor-pointer transition-colors ${
-                activeSkill
-                  ? 'border-[#D6A662]/50 bg-[#D6A662]/10 text-[#D6A662]'
-                  : 'border-white/[0.08] bg-[#121417] text-zinc-300 hover:border-white/[0.18] hover:text-white'
-              }`}
-            >
-              <GraduationCap className="w-3.5 h-3.5" />
-              <span>{activeSkill ? 'Skill Active' : 'Skills'}</span>
-            </button>
-          )}
-        </div>
-
-        {activeSkill && (
-          <div
-            data-testid="mr-copilot-active-skill-banner"
-            className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg border border-[#D6A662]/30 bg-[#121417] text-[11px] min-w-0"
-          >
-            <div className="min-w-0 flex items-center gap-1.5 flex-1">
-              <GraduationCap className="w-3.5 h-3.5 text-[#D6A662] shrink-0" />
-              <span className="truncate font-medium text-zinc-100">
-                {activeSkill.name}
-              </span>
-              <span className="text-[10px] text-zinc-500 shrink-0">
-                ({activeSkill.corePrinciples.length})
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={onOpenSkillTrainer}
-                className="text-[10px] text-zinc-300 hover:text-white underline cursor-pointer"
-              >
-                Inspect
-              </button>
-              <button
-                type="button"
-                title="Clear active skill"
-                onClick={() => onSelectSkill?.(null)}
-                className="text-zinc-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Persistent Tab Bar */}
-      <div
-        data-testid="mr-copilot-idea-tabs"
-        className="px-3 py-1.5 border-b border-white/[0.07] bg-[#0B0C0E] flex items-center justify-between gap-2 shrink-0 min-w-0"
-      >
-        <div role="tablist" aria-label="AI Agent view tabs" className="flex items-center gap-1 overflow-x-auto min-w-0 flex-1 no-scrollbar">
-          <button
-            type="button"
-            role="tab"
-            data-testid="mr-copilot-tab-contextual"
-            aria-selected={activeTabId === 'contextual'}
-            onClick={() => setActiveTabId('contextual')}
-            className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-              activeTabId === 'contextual'
-                ? 'bg-white/[0.10] text-white'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            Contextual Ideas
-          </button>
-
-          {freshTabs.map((tab) => {
-            const isTabActive = activeTabId === tab.id;
-            return (
-              <div
-                key={tab.id}
-                className={`inline-flex items-center rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 border transition-colors ${
-                  isTabActive
-                    ? 'border-white/[0.16] bg-white/[0.08] text-white'
-                    : 'border-white/[0.07] text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  role="tab"
-                  data-testid={`mr-copilot-tab-${tab.id}`}
-                  aria-selected={isTabActive}
-                  onClick={() => setActiveTabId(tab.id)}
-                  className="pl-2.5 pr-1 py-1 cursor-pointer"
+                  data-testid="agent-new-chat-btn"
+                  title="New chat thread"
+                  aria-label="New AI Agent chat"
+                  onClick={() => {
+                    const fresh = createNewAgentThread({ userId, contextScope: 'auto' });
+                    setThreads((prev) => {
+                      const next = [fresh, ...prev];
+                      saveAgentThreadsToStorage(userId, next, fresh.id);
+                      return next;
+                    });
+                    setThreadId(fresh.id);
+                    setMessages([]);
+                    setRollingSummary('');
+                    setContextScope('auto');
+                    setErrorMsg(null);
+                    setActiveTabId('contextual');
+                    setIdeasExpandedInChat(false);
+                    setHistoryOpen(false);
+                    setMemoryOpen(false);
+                    setActivePopover(null);
+                  }}
+                  className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-white/[0.08] bg-[#0B0D10] text-zinc-200 hover:text-white hover:border-white/[0.20] transition-colors cursor-pointer"
                 >
-                  {tab.label}
+                  <Plus className="w-4 h-4 text-[#F59E0B]" />
                 </button>
+
                 <button
                   type="button"
-                  aria-label={`Close ${tab.label}`}
-                  onClick={() => handleCloseFreshTab(tab.id)}
-                  className="pr-1.5 pl-0.5 py-1 opacity-70 hover:opacity-100 cursor-pointer"
+                  data-testid="agent-history-btn"
+                  title="Chat thread history"
+                  aria-label="Open chat history"
+                  aria-expanded={historyOpen}
+                  onClick={() => {
+                    setHistoryOpen((v) => !v);
+                    setMemoryOpen(false);
+                    setActivePopover(null);
+                  }}
+                  className={`min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                    historyOpen
+                      ? 'border-[#F59E0B]/50 bg-[#F59E0B]/15 text-[#F59E0B]'
+                      : 'border-white/[0.08] bg-[#0B0D10] text-zinc-300 hover:text-white hover:border-white/[0.18]'
+                  }`}
                 >
-                  <X className="w-3 h-3" />
+                  <History className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="ai-agent-config-btn"
+                  title="AI Agent settings"
+                  aria-label="Open AI Agent configuration"
+                  aria-expanded={activePopover === 'config'}
+                  onClick={() => {
+                    setSlashDrawerOpen(false);
+                    setActivePopover((cur) => toggleAgentPopover(cur, 'config'));
+                  }}
+                  className={`relative min-h-[36px] px-2.5 inline-flex items-center justify-center gap-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                    activePopover === 'config'
+                      ? 'border-[#F59E0B]/60 bg-[#F59E0B]/15 text-[#F59E0B]'
+                      : 'border-white/[0.08] bg-[#0B0D10] text-zinc-200 hover:text-white hover:border-white/[0.18]'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span className="text-[11px]">Config</span>
+                  {configHasIndicator && (
+                    <span
+                      aria-label="Custom configuration active"
+                      className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0"
+                    />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  aria-label="Close AI Agent"
+                  onClick={() => {
+                    setActivePopover(null);
+                    onClose();
+                  }}
+                  className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            );
-          })}
 
-          {messages.length > 0 && (
-            <button
-              type="button"
-              role="tab"
-              data-testid="mr-copilot-tab-chat"
-              aria-selected={activeTabId === 'chat'}
-              onClick={() => setActiveTabId('chat')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 border cursor-pointer transition-colors ${
-                activeTabId === 'chat'
-                  ? 'border-[#D6A662]/50 bg-[#D6A662]/10 text-[#F3F4F6]'
-                  : 'border-white/[0.07] text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              Chat ({messages.length})
-            </button>
-          )}
-        </div>
+              <AgentConfigPopover
+                isOpen={activePopover === 'config'}
+                onClose={() => setActivePopover(null)}
+                brands={brands}
+                selectedBrandId={activeBrand?.id || ''}
+                onSelectBrand={onSelectBrand}
+                focusOptions={FOCUS_OPTIONS}
+                focusPreset={focusPreset}
+                onSelectFocusPreset={(preset) => setFocusPreset(preset)}
+                customSkills={customSkills}
+                activeSkillId={activeSkillId}
+                onSelectSkill={onSelectSkill}
+                onOpenSkillTrainer={onOpenSkillTrainer}
+                boardScope={{
+                  effectiveBoardScope,
+                  selectedBoardCardsCount: selectedBoardCards.length,
+                  allBoardCardsCount: allBoardCards.length,
+                  onSelectScope: (nextScope) => {
+                    setBoardScopeManualOverride(nextScope);
+                    setContextScope(nextScope === 'chat_only' ? 'auto' : 'workspace');
+                  },
+                }}
+                memoryRuleCount={memoryCount}
+                onOpenMemory={() => {
+                  setMemoryOpen(true);
+                  setHistoryOpen(false);
+                  setConfirmClearMemory(false);
+                }}
+              />
+            </div>
+          );
+        })()}
 
-        <button
-          type="button"
-          data-testid="mr-copilot-refresh-suggestions-btn"
-          onClick={handleRefreshIdeasTab}
-          title="Open a fresh ideas tab"
-          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/[0.08] bg-[#121417] text-[11px] font-medium text-zinc-300 hover:text-white hover:border-white/[0.18] cursor-pointer transition-colors whitespace-nowrap shrink-0"
+        {/* Body: Chat-First Scrollable Canvas */}
+        <div
+          ref={scrollRef}
+          style={{ WebkitOverflowScrolling: 'touch' }}
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y px-3.5 py-3.5 space-y-3.5 min-w-0"
         >
-          <RefreshCw className="w-3 h-3" />
-          Refresh
-        </button>
-      </div>
-
-      {/* Body: History Drawer, Agent Memory Modal, Adaptive Suggestions Grid, OR Live Conversation */}
-      <div
-        ref={scrollRef}
-        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-4 min-w-0"
-      >
         {historyOpen ? (
           <div data-testid="agent-history-panel" className="space-y-3 min-w-0">
             <div className="flex items-center justify-between gap-2">
@@ -2612,16 +2425,15 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
               );
             })()}
           </div>
-        ) : activeTabId !== 'chat' || messages.length === 0 ? (
-          <div className="min-h-full flex flex-col justify-center space-y-5 py-2 min-w-0">
-            <div className="text-center space-y-1.5">
-              <div className="w-11 h-11 mx-auto rounded-xl flex items-center justify-center border border-white/[0.10] bg-[#121417] text-[#D6A662]">
+        ) : messages.length === 0 ? (
+          <div className="min-h-full flex flex-col justify-center space-y-4 py-2 min-w-0">
+            <div className="text-center space-y-1">
+              <div className="w-10 h-10 mx-auto rounded-xl flex items-center justify-center border border-white/[0.08] bg-[#111419] text-[#F59E0B]">
                 <Sparkles className="w-5 h-5" />
               </div>
-              <h2 className="text-lg font-display font-semibold tracking-tight text-[#F3F4F6]">
+              <h2 className="text-base font-display font-semibold tracking-tight text-[#F3F4F6]">
                 Hey {greetingName}
               </h2>
-              <p className="text-sm font-medium text-zinc-300">What are we building today?</p>
               <p className="text-xs text-zinc-400">
                 {isDiscoveryScopeActive ? (
                   <span className="font-medium text-zinc-300">
@@ -2629,7 +2441,7 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
                   </span>
                 ) : (
                   <>
-                    {activeFreshTab ? 'Refreshed set for: ' : 'Adapted to: '}
+                    {activeFreshTab ? 'Refreshed set for ' : 'Tuned to '}
                     <span className="font-medium text-zinc-200">
                       {activeFreshTab
                         ? activeFreshTab.sectionLabel
@@ -2648,40 +2460,70 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
                   </>
                 )}
               </p>
-              {activeFreshTab && (
-                <p className="text-[11px] text-zinc-400">
-                  Your live{' '}
-                  <button
-                    type="button"
-                    onClick={() => setActiveTabId('contextual')}
-                    className="text-[#D6A662] hover:underline font-medium cursor-pointer"
-                  >
-                    Contextual Ideas
-                  </button>{' '}
-                  tab stays preserved on the left.
-                </p>
-              )}
             </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10.5px] font-mono uppercase tracking-wider text-zinc-500">
-                {activeFreshTab ? `${activeFreshTab.label} · Fresh Angle Set` : 'Contextual Ideas'}
-              </span>
-              {activeFreshTab && (
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] min-w-0 flex-1">
                 <button
                   type="button"
+                  data-testid="mr-copilot-tab-contextual"
                   onClick={() => setActiveTabId('contextual')}
-                  className="text-[11px] font-medium text-zinc-300 hover:text-white cursor-pointer"
+                  className={`px-2 py-1 rounded-md text-[10px] font-mono uppercase tracking-wider whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    activeTabId === 'contextual' || !activeFreshTab
+                      ? 'bg-white/[0.08] text-zinc-100'
+                      : 'text-zinc-500 hover:text-zinc-200'
+                  }`}
                 >
-                  Back to Contextual Ideas
+                  Contextual Ideas
                 </button>
-              )}
+                {freshTabs.map((tab) => {
+                  const isTabActive = activeTabId === tab.id;
+                  return (
+                    <div
+                      key={tab.id}
+                      className={`inline-flex items-center rounded-md text-[10px] font-mono whitespace-nowrap shrink-0 border transition-colors ${
+                        isTabActive
+                          ? 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]'
+                          : 'border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        data-testid={`mr-copilot-tab-${tab.id}`}
+                        onClick={() => setActiveTabId(tab.id)}
+                        className="pl-2 pr-1 py-0.5 cursor-pointer"
+                      >
+                        {tab.label}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Close ${tab.label}`}
+                        onClick={() => handleCloseFreshTab(tab.id)}
+                        className="pr-1.5 pl-0.5 py-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                data-testid="mr-copilot-refresh-suggestions-btn"
+                onClick={handleRefreshIdeasTab}
+                title="Generate fresh contextual ideas"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/[0.08] bg-[#111419] text-[10.5px] font-medium text-zinc-300 hover:text-white hover:border-white/[0.18] cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Refresh
+              </button>
             </div>
 
             {/* 2x3 Adaptive Suggestion Cards */}
             <div
               data-testid="mr-copilot-suggestions-grid"
-              className="grid grid-cols-2 gap-2.5 min-w-0"
+              className="grid grid-cols-2 gap-2 min-w-0"
             >
               {suggestions.map((card) => (
                 <button
@@ -2689,9 +2531,9 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
                   type="button"
                   data-testid={`mr-copilot-suggestion-${card.id}`}
                   onClick={() => void handleSend(card.prompt)}
-                  className="text-left rounded-xl border border-white/[0.08] bg-[#121417] p-3 space-y-1.5 transition-colors hover:border-white/[0.18] cursor-pointer min-w-0"
+                  className="text-left rounded-xl border border-white/[0.08] bg-[#111419] p-2.5 space-y-1 transition-colors hover:border-[#F59E0B]/40 cursor-pointer min-w-0"
                 >
-                  <div className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/[0.05] text-[#D6A662]">
+                  <div className="w-6 h-6 rounded-lg flex items-center justify-center bg-white/[0.05] text-[#F59E0B]">
                     {renderCardIcon(card.iconKey)}
                   </div>
                   <div className="text-xs font-semibold leading-snug line-clamp-2 text-[#F3F4F6]">
@@ -2705,7 +2547,119 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
             </div>
           </div>
         ) : (
-          <div className="space-y-4 min-w-0">
+          <div className="space-y-3.5 min-w-0">
+            {/* Compact Toggleable Contextual Ideas Pill during active chat */}
+            <div className="space-y-2 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  data-testid="ai-agent-ideas-toggle"
+                  aria-expanded={ideasExpandedInChat}
+                  onClick={() => setIdeasExpandedInChat((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                    ideasExpandedInChat
+                      ? 'border-[#F59E0B]/50 bg-[#F59E0B]/10 text-[#F59E0B]'
+                      : 'border-white/[0.08] bg-[#111419] text-zinc-300 hover:text-white hover:border-white/[0.18]'
+                  }`}
+                >
+                  <Sparkles className="w-3 h-3 text-[#F59E0B]" />
+                  <span>Ideas</span>
+                  <ChevronDown
+                    className={`w-3 h-3 transition-transform ${
+                      ideasExpandedInChat ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                {activeSkill && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[10px] font-mono text-[#F59E0B] truncate max-w-[180px]">
+                    <GraduationCap className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{activeSkill.name}</span>
+                  </span>
+                )}
+              </div>
+
+              {ideasExpandedInChat && (
+                <div
+                  data-testid="ai-agent-ideas-expanded"
+                  className="rounded-xl border border-white/[0.08] bg-[#111419] p-2.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <div className="flex items-center gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] flex-1 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTabId('contextual')}
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono uppercase tracking-wider whitespace-nowrap shrink-0 cursor-pointer ${
+                          !activeFreshTab
+                            ? 'bg-white/[0.10] text-white'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        Contextual Ideas
+                      </button>
+                      {freshTabs.map((tab) => {
+                        const isTabActive = activeTabId === tab.id;
+                        return (
+                          <div
+                            key={tab.id}
+                            className={`inline-flex items-center rounded text-[10px] font-mono whitespace-nowrap shrink-0 border ${
+                              isTabActive
+                                ? 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]'
+                                : 'border-white/[0.07] text-zinc-400'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setActiveTabId(tab.id)}
+                              className="pl-1.5 pr-1 py-0.5 cursor-pointer"
+                            >
+                              {tab.label}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Close ${tab.label}`}
+                              onClick={() => handleCloseFreshTab(tab.id)}
+                              className="pr-1 py-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="mr-copilot-refresh-suggestions-btn"
+                      onClick={handleRefreshIdeasTab}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-white/[0.08] bg-[#0B0D10] text-[10px] font-medium text-zinc-300 hover:text-white cursor-pointer shrink-0"
+                    >
+                      <RefreshCw className="w-2.5 h-2.5" />
+                      Refresh
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {suggestions.slice(0, 4).map((card) => (
+                      <button
+                        key={card.id}
+                        type="button"
+                        onClick={() => {
+                          setIdeasExpandedInChat(false);
+                          void handleSend(card.prompt);
+                        }}
+                        className="text-left rounded-lg border border-white/[0.07] bg-[#0B0D10] hover:border-[#F59E0B]/40 px-2.5 py-2 transition-colors cursor-pointer min-w-0"
+                      >
+                        <div className="text-[11px] font-semibold text-zinc-100 line-clamp-1">
+                          {card.title}
+                        </div>
+                        <div className="text-[10px] text-zinc-400 line-clamp-1">
+                          {card.subtitle}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
             {messages.map((msg) => {
               const latestStep =
                 msg.steps && msg.steps.length > 0 ? msg.steps[msg.steps.length - 1] : null;
@@ -3425,18 +3379,126 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
         )}
       </div>
 
-      {/* Bottom Composer with Live Attached Context Chip, / Slash Prompts & Image Upload */}
+      {/* Slim Single-Row Linked Context Strip — renders ONLY when items are linked */}
+      {(() => {
+        const hasActiveProject = Boolean(activeProjectContext && contextScope !== 'discovery');
+        const hasLinkedScript = linkedAssets.some((a) => a.type === 'script');
+        const showStrip = shouldShowLinkedContextStrip({
+          linkedAssetsCount: linkedAssets.length,
+          hasActiveProject,
+          hasApprovedBrief: Boolean(approvedBrief),
+          hasAttachment: Boolean(attachmentImageDataUrl),
+        });
+        if (!showStrip) return null;
+
+        return (
+          <div
+            data-testid="ai-agent-linked-strip"
+            className="shrink-0 flex items-center gap-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] px-3 py-1.5 border-t border-white/[0.06] bg-[#0B0D10] min-w-0"
+          >
+            {hasActiveProject && activeProjectContext && (
+              <div
+                data-testid="copilot-active-project-strip"
+                className="inline-flex items-center gap-1.5 pl-2 pr-1.5 py-1 rounded-md border border-white/[0.10] bg-[#111419] text-[11px] text-zinc-200 shrink-0 max-w-[240px]"
+              >
+                <Film className="w-3 h-3 text-[#F59E0B] shrink-0" aria-hidden="true" />
+                <span className="truncate font-medium" title={activeProjectContext.title}>
+                  {activeProjectContext.title}
+                </span>
+                {activeProjectContext.hasPopulatedScript && (
+                  <button
+                    type="button"
+                    data-testid="copilot-audit-open-script-btn"
+                    disabled={isSending}
+                    onClick={() => {
+                      setQuickMode('director-audit');
+                      setContextScope('workspace');
+                      void handleSend(
+                        'Audit my currently open script beat by beat and tell me where viewers might drop off and how to fix each beat.',
+                        'director-audit'
+                      );
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-[#F59E0B]/15 border border-[#F59E0B]/40 text-[#F59E0B] text-[10px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 hover:bg-[#F59E0B]/25 transition-colors"
+                  >
+                    Audit Script
+                  </button>
+                )}
+              </div>
+            )}
+
+            <LinkedContextTray assets={linkedAssets} inline />
+
+            {hasLinkedScript && !activeProjectContext?.hasPopulatedScript && (
+              <button
+                type="button"
+                disabled={isSending}
+                onClick={() => {
+                  setQuickMode('director-audit');
+                  setContextScope('workspace');
+                  void handleSend(
+                    'Audit my linked script beat by beat and tell me where viewers might drop off and how to fix each beat.',
+                    'director-audit'
+                  );
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#F59E0B]/15 border border-[#F59E0B]/40 text-[#F59E0B] text-[10.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 hover:bg-[#F59E0B]/25 transition-colors"
+              >
+                Audit Script
+              </button>
+            )}
+
+            {approvedBrief && (
+              <div
+                data-testid="ai-agent-approved-brief-chip"
+                className="inline-flex items-center gap-1.5 pl-2 pr-1 py-1 rounded-md border border-[#38B27A]/40 bg-[#123138]/70 text-[11px] shrink-0 max-w-[220px]"
+              >
+                <span className="font-mono text-[9.5px] uppercase tracking-wider text-[#38B27A] font-semibold shrink-0">
+                  Brief:
+                </span>
+                <span className="text-zinc-200 truncate">
+                  {AGENT_SCRIPT_FORMAT_LABELS[approvedBrief.deliveryFormat].shortLabel}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Clear locked strategy brief"
+                  onClick={() => setApprovedBrief(null)}
+                  className="p-0.5 rounded text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            {attachmentImageDataUrl && (
+              <div className="inline-flex items-center gap-1.5 pl-1.5 pr-1 py-0.5 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[11px] shrink-0">
+                <img
+                  src={attachmentImageDataUrl}
+                  alt="Attached visual preview"
+                  className="w-5 h-5 rounded object-cover"
+                />
+                <span className="text-[#F59E0B] font-medium">Image</span>
+                <button
+                  type="button"
+                  aria-label="Remove attached image"
+                  onClick={() => setAttachmentImageDataUrl(null)}
+                  className="p-0.5 text-[#F59E0B] hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* 1-Row Clean Composer */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           setSlashDrawerOpen(false);
+          setActivePopover(null);
           void handleSend();
         }}
-        className="relative p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t space-y-2 shrink-0"
-        style={{
-          borderColor: 'var(--ab-border, #222633)',
-          backgroundColor: 'var(--ab-surface-subtle, #0D1016)',
-        }}
+        className="relative shrink-0 px-3 pt-2 pb-[calc(12px+env(safe-area-inset-bottom))] md:pb-3 border-t border-white/[0.08] bg-[#111419]"
       >
         {showMentionPopup && (
           <AgentMentionPopover
@@ -3630,369 +3692,282 @@ export const AiBoardCopilotDrawer: React.FC<AiBoardCopilotDrawerProps> = ({
             </div>
           </div>
         )}
-        {attachmentImageDataUrl && (
-          <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs">
-            <img
-              src={attachmentImageDataUrl}
-              alt="Preview"
-              className="w-8 h-8 rounded object-cover"
-            />
-            <span className="flex-1 truncate text-amber-300">Visual attached for Gemini Vision</span>
-            <button
-              type="button"
-              onClick={() => setAttachmentImageDataUrl(null)}
-              className="text-amber-300 hover:text-white cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
+        {/* Categorized + Tools Popover */}
+        {(() => {
+          const hasScriptToAudit = Boolean(
+            (activeProjectContext &&
+              contextScope !== 'discovery' &&
+              activeProjectContext.hasPopulatedScript) ||
+              linkedAssets.some((a) => a.type === 'script')
+          );
 
-        {/* Locked Approved Brief Indicator (when user locked a 4-question Strategy Brief) */}
-        {approvedBrief && (
-          <div
-            data-testid="ai-agent-approved-brief-chip"
-            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[#38B27A]/40 bg-[#123138]/70 text-[11px]"
-          >
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="font-mono text-[10px] uppercase tracking-wider text-[#38B27A] font-semibold shrink-0">
-                Brief Locked
-              </span>
-              <span className="text-[#CBD5E1] truncate">
-                {AGENT_SCRIPT_FORMAT_LABELS[approvedBrief.deliveryFormat].shortLabel} ·{' '}
-                {approvedBrief.coreAngle}
-              </span>
-            </div>
-            <button
-              type="button"
-              aria-label="Clear locked strategy brief"
-              onClick={() => setApprovedBrief(null)}
-              className="p-0.5 rounded text-[#94A3B8] hover:text-white cursor-pointer shrink-0"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-
-        {/* Strict 3-Tier Board Context Scope Selector: Selected Cards (N) · Chat Only · Entire Board */}
-        <div className="flex items-center justify-between gap-2 min-w-0 flex-wrap">
-          <div
-            data-testid="copilot-scope-selector"
-            role="group"
-            aria-label="Board context scope"
-            className="inline-flex items-center p-0.5 rounded-lg border border-[#222B35] bg-[#0B0E11] shrink-0"
-          >
-            <button
-              type="button"
-              data-testid="copilot-scope-selected"
-              aria-pressed={effectiveBoardScope === 'selected'}
-              disabled={selectedBoardCards.length === 0}
-              onClick={() => {
-                setBoardScopeManualOverride('selected');
+          const quickAuditItems: AgentToolActionItem[] = [
+            ...COPILOT_QUICK_MODES.map((m) => {
+              const isActive = quickMode === m.id;
+              return {
+                id: `mode-${m.id}`,
+                label: m.shortLabel,
+                description: m.description,
+                active: isActive,
+                testId: `copilot-mode-${m.id}`,
+                onClick: () => {
+                  const nextMode = isActive ? 'general' : m.id;
+                  setQuickMode(nextMode);
+                  if (nextMode === 'hook-rewrite') setFocusPreset('hook-specialist');
+                  else if (nextMode === 'strategy') setFocusPreset('deep-strategist');
+                  else setFocusPreset('poppy-balanced');
+                },
+              };
+            }),
+            {
+              id: 'audit-script',
+              label: 'Audit Script',
+              description: hasScriptToAudit
+                ? 'Beat-by-beat retention audit of your linked or open script'
+                : 'Open or @ link a script to run a beat-by-beat audit',
+              disabled: !hasScriptToAudit || isSending,
+              testId: 'ai-agent-tool-audit-script',
+              onClick: () => {
+                setQuickMode('director-audit');
                 setContextScope('workspace');
-              }}
-              title={
-                selectedBoardCards.length > 0
-                  ? `Send ONLY the ${selectedBoardCards.length} selected board card(s) as Tier 2 reference`
-                  : 'Select 1 or more cards on the board to enable Selected Cards scope'
-              }
-              className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-medium transition-colors ${
-                effectiveBoardScope === 'selected'
-                  ? 'bg-[#123138] text-[#38B27A] border border-[#38B27A]/40'
-                  : selectedBoardCards.length === 0
-                    ? 'text-zinc-600 cursor-not-allowed'
-                    : 'text-zinc-400 hover:text-zinc-200 cursor-pointer'
-              }`}
-            >
-              Selected Cards ({selectedBoardCards.length})
-            </button>
-            <button
-              type="button"
-              data-testid="copilot-scope-chat_only"
-              aria-pressed={effectiveBoardScope === 'chat_only'}
-              onClick={() => {
-                setBoardScopeManualOverride('chat_only');
-                setContextScope('auto');
-              }}
-              title="Focus 100% on your chat prompt with zero board cards attached"
-              className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-medium transition-colors cursor-pointer ${
-                effectiveBoardScope === 'chat_only'
-                  ? 'bg-[#E89D3C]/20 text-[#E89D3C] border border-[#E89D3C]/45'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              Chat Only
-            </button>
-            <button
-              type="button"
-              data-testid="copilot-scope-entire_board"
-              aria-pressed={effectiveBoardScope === 'entire_board'}
-              onClick={() => {
-                setBoardScopeManualOverride('entire_board');
-                setContextScope('workspace');
-              }}
-              title="Opt-in: share all board cards as background context"
-              className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-medium transition-colors cursor-pointer ${
-                effectiveBoardScope === 'entire_board'
-                  ? 'bg-white/[0.12] text-white border border-white/[0.18]'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              Entire Board
-            </button>
-          </div>
+                void handleSend(
+                  'Audit my currently open or linked script beat by beat and tell me where viewers might drop off and how to fix each beat.',
+                  'director-audit'
+                );
+              },
+            },
+            {
+              id: 'brainstorm-toggle',
+              label: brainstormMode ? 'Brainstorm · ON' : 'Brainstorm',
+              description: 'Run 4-question strategy brief brainstorm mode',
+              active: brainstormMode,
+              testId: 'ai-agent-brainstorm-toggle',
+              icon: <Sparkles className="w-3 h-3 text-[#F59E0B]" />,
+              onClick: () => setBrainstormMode((prev) => !prev),
+            },
+          ];
 
-          <div
-            data-testid="mr-copilot-context-chip"
-            className="flex items-center gap-1.5 text-[10.5px] text-zinc-400 truncate min-w-0"
-          >
-            <span className="truncate font-mono">
-              {linkedAssets.length > 0
-                ? `${linkedAssets.length} linked${
-                    effectiveBoardScope === 'selected' && selectedBoardCards.length > 0
-                      ? ` · ${selectedBoardCards.length} card${selectedBoardCards.length === 1 ? '' : 's'}`
-                      : ''
-                  }`
-                : effectiveBoardScope === 'selected'
-                  ? `${selectedBoardCards.length} card${selectedBoardCards.length === 1 ? '' : 's'} attached`
-                  : effectiveBoardScope === 'entire_board'
-                    ? `All ${allBoardCards.length} board cards`
-                    : 'Zero board cards'}
-            </span>
-          </div>
-        </div>
+          const boardActionItems: AgentToolActionItem[] = quickCommands.map((qc) => ({
+            id: qc.id,
+            label: qc.label,
+            testId: qc.testId,
+            onClick: () => {
+              void handleSend(qc.prompt);
+            },
+          }));
 
-        {/* Section-Adaptive Quick Controller Chips + Brainstorm Toggle + / Slash Prompts */}
-        <div
-          data-testid="copilot-bottom-quick-chips"
-          className="relative -mx-3 min-w-0"
-        >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 left-0 w-3 bg-gradient-to-r from-[#0D1016] to-transparent z-10"
-          />
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-3 pb-0.5 scroll-smooth min-w-0">
-            <button
-              type="button"
-              data-testid="ai-agent-brainstorm-toggle"
-              aria-pressed={brainstormMode}
-              onClick={() => setBrainstormMode((prev) => !prev)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
-                brainstormMode
-                  ? 'border-[#E89D3C] bg-[#E89D3C]/20 text-[#E89D3C] shadow-[0_0_12px_rgba(232,157,60,0.2)]'
-                  : 'border-[#222B35] bg-[#13181E] text-zinc-300 hover:border-[#E89D3C]/50 hover:text-white'
-              }`}
-            >
-              <Sparkles className="w-3 h-3" />
-              Brainstorm {brainstormMode ? 'ON' : ''}
-            </button>
-            <button
-              type="button"
-              data-testid="mr-copilot-slash-toggle-btn"
-              onClick={() => {
-                setSlashHighlightIdx(0);
-                setSlashDrawerOpen((v) => !v);
-              }}
-              className={`px-2 py-1 rounded-md border text-[10px] font-mono font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                showSlashPopup
-                  ? 'border-[#D6A662]/50 text-[#D6A662] bg-[#D6A662]/10'
-                  : 'border-white/[0.08] bg-[#121417] text-zinc-300 hover:border-white/[0.18] hover:text-white'
-              }`}
-            >
-              / Prompts
-            </button>
-            <button
-              type="button"
-              data-testid="mr-copilot-mention-btn"
-              onClick={() => {
-                setSlashDrawerOpen(false);
-                setAtDismissedStartIdx(null);
-                setAtTypeFilter('all');
-                setMentionHighlightIdx(0);
-                const needsSpace = draft.length > 0 && !/\s$/.test(draft);
-                const next = `${draft}${needsSpace ? ' ' : ''}@`;
-                setDraft(next);
-                setCaretPos(next.length);
-                requestAnimationFrame(() => {
-                  inputRef.current?.focus();
-                  inputRef.current?.setSelectionRange(next.length, next.length);
-                });
-              }}
-              className={`px-2 py-1 rounded-md border text-[10px] font-mono font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                showMentionPopup
-                  ? 'border-[#E89D3C]/60 text-[#E89D3C] bg-[#123138]'
-                  : 'border-white/[0.08] bg-[#121417] text-zinc-300 hover:border-white/[0.18] hover:text-white'
-              }`}
-            >
-              @ Link
-            </button>
-            {quickCommands.map((qc) => (
-              <button
-                key={qc.id}
-                type="button"
-                data-testid={qc.testId}
-                onClick={() => void handleSend(qc.prompt)}
-                className="px-2 py-1 rounded-md border border-white/[0.08] bg-[#121417] text-zinc-400 hover:text-zinc-100 hover:border-white/[0.18] text-[10px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-              >
-                {qc.label}
-              </button>
-            ))}
-          </div>
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 right-0 w-4 bg-gradient-to-l from-[#0D1016] to-transparent z-10"
-          />
-        </div>
+          const activeToolsCount = countActiveToolsState({
+            quickMode,
+            brainstormMode,
+          });
 
-        {/* Compact Linked Context Tray (removable Deep Petrol Teal chips directly above prompt input) */}
-        <LinkedContextTray assets={linkedAssets} />
-
-        <div
-          className={`flex items-end gap-1.5 rounded-xl border px-2.5 py-2 bg-[#121417] min-w-0 ${
-            isListeningVoice ? 'border-red-500/60' : 'border-white/[0.10]'
-          }`}
-        >
-          <button
-            type="button"
-            title="Attach screenshot or image"
-            aria-label="Attach image to AI Agent"
-            onClick={() => attachInputRef.current?.click()}
-            className="p-1.5 rounded-lg border border-white/[0.08] text-zinc-400 hover:text-zinc-100 hover:border-white/[0.18] cursor-pointer shrink-0 transition-colors"
-          >
-            <Paperclip className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            data-testid="mr-copilot-voice-btn"
-            title={
-              isListeningVoice
-                ? 'Listening... Click to stop voice dictation'
-                : 'Voice command dictation'
-            }
-            aria-label="Voice command dictation"
-            onClick={handleToggleVoiceCommand}
-            className={`p-1.5 rounded-lg border cursor-pointer shrink-0 transition-colors ${
-              isListeningVoice
-                ? 'border-red-500/60 bg-red-500/15 text-red-300 animate-pulse'
-                : 'border-white/[0.08] text-zinc-400 hover:text-zinc-100 hover:border-white/[0.18]'
-            }`}
-          >
-            {isListeningVoice ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-          </button>
-          <textarea
-            ref={inputRef}
-            rows={1}
-            data-testid="mr-copilot-input"
-            value={draft}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              setCaretPos(e.target.selectionStart ?? e.target.value.length);
-              setSlashHighlightIdx(0);
-              setMentionHighlightIdx(0);
-            }}
-            onSelect={(e) => {
-              const target = e.target as HTMLTextAreaElement;
-              setCaretPos(target.selectionStart ?? draft.length);
-            }}
-            onKeyDown={(e) => {
-              if (showMentionPopup) {
-                const listLen = mergedAtMatches.length;
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  if (listLen > 0) {
-                    setMentionHighlightIdx((i) => (i + 1) % listLen);
-                  }
-                  return;
-                }
-                if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  if (listLen > 0) {
-                    setMentionHighlightIdx((i) => (i - 1 + listLen) % listLen);
-                  }
-                  return;
-                }
-                if (e.key === 'Enter' || e.key === 'Tab') {
-                  // STRICT: Never accidentally submit chat message while @ menu is open
-                  e.preventDefault();
-                  if (listLen > 0) {
-                    const picked = mergedAtMatches[mentionHighlightIdx % listLen];
-                    if (picked) {
-                      handleSelectAtMatch(picked);
-                    }
-                  }
-                  return;
-                }
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (activeAtTrigger) {
-                    setAtDismissedStartIdx(activeAtTrigger.startIndex);
-                  }
-                  return;
-                }
-              }
-              if (showSlashPopup && filteredSlashPrompts.length > 0) {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setSlashHighlightIdx((i) => (i + 1) % filteredSlashPrompts.length);
-                  return;
-                } else if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setSlashHighlightIdx((i) => (i - 1 + filteredSlashPrompts.length) % filteredSlashPrompts.length);
-                  return;
-                } else if (e.key === 'Escape') {
-                  e.preventDefault();
+          return (
+            <>
+              <AgentToolsPopover
+                isOpen={activePopover === 'tools'}
+                onClose={() => setActivePopover(null)}
+                quickAuditItems={quickAuditItems}
+                onTriggerMention={() => {
                   setSlashDrawerOpen(false);
-                  if (isSlashTyping) setDraft('');
-                  return;
-                } else if (e.key === 'Enter' && isSlashTyping) {
-                  e.preventDefault();
-                  const picked = filteredSlashPrompts[slashHighlightIdx] || filteredSlashPrompts[0];
-                  if (picked) {
-                    setDraft(picked.promptText);
+                  setAtDismissedStartIdx(null);
+                  setAtTypeFilter('all');
+                  setMentionHighlightIdx(0);
+                  const { nextDraft, nextCaretPos } = insertComposerTriggerToken(draft, '@');
+                  setDraft(nextDraft);
+                  setCaretPos(nextCaretPos);
+                  requestAnimationFrame(() => {
+                    inputRef.current?.focus();
+                    inputRef.current?.setSelectionRange(nextCaretPos, nextCaretPos);
+                  });
+                }}
+                onTriggerSlashPrompts={() => {
+                  setSlashHighlightIdx(0);
+                  setSlashDrawerOpen(true);
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}
+                boardActionItems={boardActionItems}
+              />
+
+              <div
+                className={`flex items-end gap-1.5 rounded-xl border px-2 py-1.5 bg-[#0B0D10] min-w-0 ${
+                  isListeningVoice ? 'border-red-500/60' : 'border-white/[0.10] focus-within:border-[#F59E0B]/50'
+                }`}
+              >
+                <button
+                  type="button"
+                  data-testid="ai-agent-tools-btn"
+                  title="Quick audits, references, and board actions"
+                  aria-label="Open AI Agent tools"
+                  aria-expanded={activePopover === 'tools'}
+                  onClick={() => {
                     setSlashDrawerOpen(false);
+                    setActivePopover((cur) => toggleAgentPopover(cur, 'tools'));
+                  }}
+                  className={`relative min-h-[36px] px-2.5 rounded-lg border inline-flex items-center justify-center gap-1 text-xs font-medium shrink-0 cursor-pointer transition-colors ${
+                    activePopover === 'tools' || activeToolsCount > 0
+                      ? 'border-[#F59E0B]/55 bg-[#F59E0B]/15 text-[#F59E0B]'
+                      : 'border-white/[0.08] bg-[#111419] text-zinc-200 hover:text-white hover:border-white/[0.18]'
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span className="text-[11px] hidden xs:inline sm:inline">Tools</span>
+                  {activeToolsCount > 0 && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0" />
+                  )}
+                </button>
+
+                <textarea
+                  ref={inputRef}
+                  rows={1}
+                  data-testid="mr-copilot-input"
+                  value={draft}
+                  onChange={(e) => {
+                    setDraft(e.target.value);
+                    setCaretPos(e.target.selectionStart ?? e.target.value.length);
+                    setSlashHighlightIdx(0);
+                    setMentionHighlightIdx(0);
+                  }}
+                  onSelect={(e) => {
+                    const target = e.target as HTMLTextAreaElement;
+                    setCaretPos(target.selectionStart ?? draft.length);
+                  }}
+                  onKeyDown={(e) => {
+                    if (showMentionPopup) {
+                      const listLen = mergedAtMatches.length;
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        if (listLen > 0) {
+                          setMentionHighlightIdx((i) => (i + 1) % listLen);
+                        }
+                        return;
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        if (listLen > 0) {
+                          setMentionHighlightIdx((i) => (i - 1 + listLen) % listLen);
+                        }
+                        return;
+                      }
+                      if (e.key === 'Enter' || e.key === 'Tab') {
+                        e.preventDefault();
+                        if (listLen > 0) {
+                          const picked = mergedAtMatches[mentionHighlightIdx % listLen];
+                          if (picked) {
+                            handleSelectAtMatch(picked);
+                          }
+                        }
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (activeAtTrigger) {
+                          setAtDismissedStartIdx(activeAtTrigger.startIndex);
+                        }
+                        return;
+                      }
+                    }
+                    if (showSlashPopup && filteredSlashPrompts.length > 0) {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setSlashHighlightIdx((i) => (i + 1) % filteredSlashPrompts.length);
+                        return;
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setSlashHighlightIdx(
+                          (i) => (i - 1 + filteredSlashPrompts.length) % filteredSlashPrompts.length
+                        );
+                        return;
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setSlashDrawerOpen(false);
+                        if (isSlashTyping) setDraft('');
+                        return;
+                      } else if (e.key === 'Enter' && isSlashTyping) {
+                        e.preventDefault();
+                        const picked =
+                          filteredSlashPrompts[slashHighlightIdx] || filteredSlashPrompts[0];
+                        if (picked) {
+                          setDraft(picked.promptText);
+                          setSlashDrawerOpen(false);
+                        }
+                        return;
+                      }
+                    }
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      setSlashDrawerOpen(false);
+                      setActivePopover(null);
+                      void handleSend();
+                    }
+                  }}
+                  placeholder={
+                    isListeningVoice
+                      ? 'Listening... speak your command'
+                      : 'Ask AI Agent... (@ link, / prompts)'
                   }
-                  return;
-                }
-              }
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                setSlashDrawerOpen(false);
-                void handleSend();
-              }
-            }}
-            placeholder={
-              isListeningVoice
-                ? 'Listening... speak any command to control the site...'
-                : selectedContext
-                  ? `Type @ to tag scripts/notes/ideas or / for prompts...`
-                  : `Type @ to tag scripts, ideas, carousels, notes, or / for prompts...`
-            }
-            className="flex-1 bg-transparent text-base sm:text-xs leading-relaxed resize-none whitespace-pre-wrap break-words overflow-x-hidden focus:outline-none min-w-0 max-h-[280px]"
-            style={{ color: 'var(--ab-text, #F3F4F6)' }}
-          />
-          {isSending ? (
-            <button
-              type="button"
-              data-testid="copilot-composer-stop-btn"
-              onClick={handleStopGeneration}
-              aria-label="Stop AI Agent generation"
-              className="w-8 h-8 rounded-lg flex items-center justify-center border border-white/[0.14] bg-white/[0.06] text-zinc-200 hover:bg-white/[0.12] shrink-0 cursor-pointer transition-colors"
-            >
-              <Square className="w-3 h-3 fill-current" />
-            </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!draft.trim()}
-              aria-label="Send message to AI Agent"
-              className="w-8 h-8 rounded-lg flex items-center justify-center bg-[#E89D3C] text-[#0B0E11] hover:opacity-90 shrink-0 disabled:opacity-35 cursor-pointer transition-opacity"
-            >
-              <ArrowUp className="w-4 h-4" />
-            </button>
-          )}
-        </div>
+                  className="flex-1 bg-transparent text-base sm:text-sm leading-snug py-1.5 px-1 resize-none whitespace-pre-wrap break-words overflow-x-hidden focus:outline-none min-w-0 max-h-[112px] text-[#F3F4F6] placeholder:text-zinc-500"
+                />
+
+                <button
+                  type="button"
+                  title="Attach screenshot or image"
+                  aria-label="Attach image to AI Agent"
+                  onClick={() => attachInputRef.current?.click()}
+                  className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] cursor-pointer shrink-0 transition-colors"
+                >
+                  <Paperclip className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="mr-copilot-voice-btn"
+                  title={
+                    isListeningVoice
+                      ? 'Listening... Click to stop voice dictation'
+                      : 'Voice command dictation'
+                  }
+                  aria-label="Voice command dictation"
+                  onClick={handleToggleVoiceCommand}
+                  className={`min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg cursor-pointer shrink-0 transition-colors ${
+                    isListeningVoice
+                      ? 'bg-red-500/15 text-red-300 animate-pulse'
+                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]'
+                  }`}
+                >
+                  {isListeningVoice ? (
+                    <MicOff className="w-4 h-4" />
+                  ) : (
+                    <Mic className="w-4 h-4" />
+                  )}
+                </button>
+
+                {isSending ? (
+                  <button
+                    type="button"
+                    data-testid="copilot-composer-stop-btn"
+                    onClick={handleStopGeneration}
+                    aria-label="Stop AI Agent generation"
+                    className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center border border-white/[0.14] bg-white/[0.08] text-zinc-100 hover:bg-white/[0.14] shrink-0 cursor-pointer transition-colors"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={!draft.trim()}
+                    aria-label="Send message to AI Agent"
+                    className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center bg-[#F59E0B] text-[#0B0D10] hover:bg-[#F59E0B]/90 shrink-0 disabled:opacity-35 cursor-pointer transition-opacity"
+                  >
+                    <ArrowUp className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </>
+          );
+        })()}
       </form>
+      </div>
             </motion.aside>
           </>
         )}

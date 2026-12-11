@@ -46,6 +46,7 @@ import {
   Rows2,
   Scan,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Square,
   StickyNote,
@@ -59,6 +60,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { loadBoardToolsHidden, saveBoardToolsHidden } from '../utils/boardToolsVisibility';
 import { AutoResizeTextarea } from './AutoResizeTextarea';
 import { AnchoredPopover, OverlayPortal, useDismissAllPopovers, useOverlay } from './OverlayPortal';
 import { LAYER_CLASS } from '../utils/layerScale';
@@ -144,6 +146,7 @@ import {
   AiBoardMobileView,
   MobileBoardTab,
 } from './AiBoardMobileView';
+import { getDefaultBoardMobileTab } from '../utils/sourcesFilterUtils';
 import type { WorkspaceMentionItem } from '../utils/workspaceMentionsUtils';
 import {
   SETUP_GROUP_META,
@@ -205,6 +208,10 @@ interface AiBoardCanvasProps {
   onStartFilmingFromReadyPost?: (readyProject: ReadyProjectPayload) => void;
   layoutActionRequest?: { type: 'tidy' | 'fit'; id: number } | null;
   onConsumeLayoutAction?: () => void;
+  mobileTab?: MobileBoardTab;
+  onChangeMobileTab?: (tab: MobileBoardTab) => void;
+  areBoardToolsHidden?: boolean;
+  onToggleBoardToolsHidden?: () => void;
 }
 
 type InteractionMode = 'select' | 'pan';
@@ -465,6 +472,10 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
   onSelectedNodeIdsChange,
   layoutActionRequest = null,
   onConsumeLayoutAction,
+  mobileTab: controlledMobileTab,
+  onChangeMobileTab: onControlledMobileTabChange,
+  areBoardToolsHidden: controlledToolsHidden,
+  onToggleBoardToolsHidden: onControlledToggleToolsHidden,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -477,7 +488,37 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
   const activeEmojiAnchorRef = useRef<HTMLButtonElement | null>(null);
   const dismissAllPopovers = useDismissAllPopovers();
 
-  const [mobileTab, setMobileTab] = useState<MobileBoardTab>('canvas');
+  const [internalMobileTab, setInternalMobileTab] = useState<MobileBoardTab>(() =>
+    getDefaultBoardMobileTab(
+      typeof window !== 'undefined' ? window.innerWidth : undefined,
+      Boolean(pendingPrompt)
+    )
+  );
+  const mobileTab = controlledMobileTab ?? internalMobileTab;
+  const setMobileTab = useCallback(
+    (next: MobileBoardTab) => {
+      setInternalMobileTab(next);
+      onControlledMobileTabChange?.(next);
+    },
+    [onControlledMobileTabChange]
+  );
+
+  const [internalToolsHidden, setInternalToolsHidden] = useState<boolean>(() =>
+    loadBoardToolsHidden()
+  );
+  const effectiveToolsHidden = controlledToolsHidden ?? internalToolsHidden;
+  const handleToggleToolsHidden = useCallback(() => {
+    if (onControlledToggleToolsHidden) {
+      onControlledToggleToolsHidden();
+      return;
+    }
+    setInternalToolsHidden((prev) => {
+      const next = !prev;
+      saveBoardToolsHidden(next);
+      return next;
+    });
+  }, [onControlledToggleToolsHidden]);
+
   const [mode, setMode] = useState<InteractionMode>('select');
   const [spacePressed, setSpacePressed] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -2010,29 +2051,29 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
     return created;
   };
 
-  const handleAddNoteToGroup = (groupId: string) => {
+  const handleAddNoteToGroup = (groupId: string): string | void => {
+    if (!board.groups.some((g) => g.id === groupId)) return;
     const nowIso = new Date().toISOString();
-    let createdId = '';
+    const noteId = `node-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     commitBoardMutation((prev) => {
       const res = addNoteToGroup(prev, groupId, {
+        noteId,
         measuredHeights: measuredNodeHeightsRef.current,
         nowIso,
       });
-      if (!res) return prev;
-      createdId = res.createdNode.id;
-      return res.board;
+      return res ? res.board : prev;
     });
-    if (!createdId) return;
-    setSelectedNodeId(createdId);
-    setSelectedNodeIds([createdId]);
-    setEditingNoteNodeIds((prev) => ({ ...prev, [createdId]: true }));
+    setSelectedNodeId(noteId);
+    setSelectedNodeIds([noteId]);
+    setEditingNoteNodeIds((prev) => ({ ...prev, [noteId]: true }));
     window.requestAnimationFrame(() => {
       const ta = document.querySelector<HTMLTextAreaElement>(
-        `[data-node-id="${createdId}"] textarea`
+        `[data-node-id="${noteId}"] textarea`
       );
       ta?.focus();
     });
     onNotify?.('Added note inside group');
+    return noteId;
   };
 
   const handleAddAnnotationNode = (pos?: { x: number; y: number }) => {
@@ -3231,6 +3272,8 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
           cameraGear={cameraGear}
           copilotOpen={copilotOpen}
           onToggleCopilot={onToggleCopilot}
+          areBoardToolsHidden={effectiveToolsHidden}
+          onToggleBoardToolsHidden={handleToggleToolsHidden}
         />
       )}
 
@@ -3303,9 +3346,12 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
 
         {/* Top-Right Search, Save Template & Export MD */}
         <div
+          aria-hidden={effectiveToolsHidden}
           className={`ab-toolbar absolute top-3 ${
             copilotOpen ? 'right-3 md:right-[452px]' : 'right-3'
-          } ${LAYER_CLASS.CANVAS_HUD} flex items-center gap-1.5 transition-[right] duration-200`}
+          } ${LAYER_CLASS.CANVAS_HUD} max-w-[calc(100%-24px)] flex items-center gap-1.5 transition-all duration-150 motion-reduce:transition-none ${
+            effectiveToolsHidden ? 'opacity-0 scale-95 pointer-events-none' : 'opacity-100 scale-100'
+          }`}
           onPointerDown={(e) => e.stopPropagation()}
         >
           <div ref={searchAnchorRef} className="relative">
@@ -5424,10 +5470,15 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
           )}
         </div>
 
-        {/* Left Vertical Add-Block Toolbar (11 Blocks + Modes) */}
+        {/* Left Vertical / Mobile Bottom Add-Block Toolbar (11 Blocks + Modes) */}
         <div
-          className={`ab-toolbar absolute bottom-[68px] left-3 right-3 md:right-auto md:bottom-auto md:left-3 md:top-1/2 md:-translate-y-1/2 flex flex-row md:flex-col items-center justify-around md:justify-start gap-0.5 p-1.5 rounded-2xl border border-[var(--ab-border)] shadow-xl ${LAYER_CLASS.CANVAS_HUD} overflow-x-auto max-h-[82dvh]`}
-          style={{ backgroundColor: 'var(--ab-surface)' }}
+          data-testid="canvas-creation-toolbar"
+          aria-hidden={effectiveToolsHidden}
+          className={`ab-toolbar absolute bottom-3 left-3 md:right-auto md:bottom-auto md:left-3 md:top-1/2 md:-translate-y-1/2 max-w-[calc(100%-24px)] md:max-w-none flex flex-row md:flex-col items-center justify-start gap-0.5 p-1.5 rounded-2xl border border-white/[0.08] bg-[#111419]/95 backdrop-blur-md shadow-xl ${LAYER_CLASS.CANVAS_HUD} overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] max-h-[82dvh] transition-all duration-150 motion-reduce:transition-none ${
+            effectiveToolsHidden
+              ? 'opacity-0 translate-y-2 md:translate-y-[-50%] md:-translate-x-2 pointer-events-none'
+              : 'opacity-100 translate-y-0'
+          }`}
           onPointerDown={(e) => e.stopPropagation()}
         >
           <button
@@ -5560,6 +5611,17 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
           >
             <FolderPlus className="w-4 h-4" />
           </button>
+          <div className="w-px h-5 md:h-px md:w-full bg-white/[0.08] mx-0.5 md:mx-0 md:my-0.5 shrink-0" />
+          <button
+            type="button"
+            data-testid="canvas-create-bar-collapse-btn"
+            aria-label="Hide board tools"
+            title="Hide tools"
+            onClick={handleToggleToolsHidden}
+            className="min-w-[32px] min-h-[32px] rounded-lg flex items-center justify-center text-[#8D99A6] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer shrink-0"
+          >
+            <ChevronDown className="w-4 h-4 md:rotate-90" />
+          </button>
         </div>
 
         {/* Movable & Orientable Guided Progressive Flow Dock: Horizontal or Vertical anywhere on the Board */}
@@ -5567,7 +5629,10 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
           ref={guidedDockRef}
           data-testid="board-guided-dock"
           data-orientation={guidedDockLayout.orientation}
-          className={`ab-toolbar hidden sm:flex flex-col gap-2 absolute ${LAYER_CLASS.CANVAS_HUD} max-w-[92vw] ${
+          aria-hidden={effectiveToolsHidden}
+          className={`ab-toolbar hidden sm:flex flex-col gap-2 absolute ${LAYER_CLASS.CANVAS_HUD} max-w-[92vw] transition-all duration-150 motion-reduce:transition-none ${
+            effectiveToolsHidden ? 'opacity-0 scale-95 pointer-events-none' : 'opacity-100 scale-100'
+          } ${
             guidedDockLayout.x === null || guidedDockLayout.y === null
               ? 'top-3 left-[68px] items-start'
               : 'items-start'
@@ -5796,11 +5861,14 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
           )}
         </div>
 
-        {/* Center-Right Floating 4-Icon Dock (MR Copilot, Discover, Vault, Meta Ads) */}
+        {/* Center-Right Floating 4-Icon Dock (AI Agent, Discover, Vault, Meta Ads) */}
         <div
+          aria-hidden={effectiveToolsHidden}
           className={`ab-toolbar hidden md:flex flex-col items-center gap-1.5 p-1.5 rounded-2xl border border-[var(--ab-border)] shadow-xl ${LAYER_CLASS.CANVAS_HUD} absolute ${
             copilotOpen ? 'right-[452px]' : 'right-3'
-          } top-[40%] -translate-y-1/2 transition-[right] duration-200`}
+          } top-[40%] -translate-y-1/2 transition-all duration-150 motion-reduce:transition-none ${
+            effectiveToolsHidden ? 'opacity-0 translate-x-2 pointer-events-none' : 'opacity-100 translate-x-0'
+          }`}
           style={{ backgroundColor: 'var(--ab-surface)' }}
           onPointerDown={(e) => e.stopPropagation()}
         >
@@ -5866,12 +5934,22 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
           )}
         </div>
 
-        {/* Bottom-Right Canvas Control Bar */}
+        {/* Zoom, Undo/Redo, Fit & Tidy Control Bar (top-left on mobile avoiding Search bar; bottom-right on desktop; horizontally scrollable without clipping) */}
         <div
-          className={`ab-toolbar absolute top-3 md:top-auto md:bottom-2.5 ${
-            copilotOpen ? 'right-3 md:right-[452px]' : 'right-3'
-          } flex items-center gap-1 px-2 py-1 rounded-xl border border-[var(--ab-border)] shadow-lg ${LAYER_CLASS.CANVAS_HUD} text-xs font-mono tabular-nums transition-[right] duration-200`}
-          style={{ backgroundColor: 'var(--ab-surface)', color: 'var(--ab-text)' }}
+          data-testid="canvas-zoom-control-bar"
+          aria-hidden={effectiveToolsHidden}
+          className={`ab-toolbar absolute top-3 left-3 md:left-auto md:top-auto md:bottom-2.5 max-w-[calc(100%-64px)] md:max-w-[calc(100%-24px)] ${
+            copilotOpen ? 'md:right-[452px]' : 'md:right-3'
+          } flex items-center gap-1 px-2 py-1 rounded-xl border border-white/[0.08] bg-[#111419]/95 backdrop-blur-md shadow-lg ${LAYER_CLASS.CANVAS_HUD} text-xs font-mono tabular-nums overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] transition-all duration-150 motion-reduce:transition-none ${
+            effectiveToolsHidden || searchOpen
+              ? `${
+                  effectiveToolsHidden
+                    ? 'opacity-0 -translate-y-2 md:translate-y-2 pointer-events-none'
+                    : 'opacity-0 pointer-events-none md:opacity-100 md:pointer-events-auto'
+                }`
+              : 'opacity-100 translate-y-0'
+          }`}
+          style={{ color: 'var(--ab-text)' }}
           onPointerDown={(e) => e.stopPropagation()}
         >
           <button
@@ -5881,7 +5959,7 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
             title="Undo (⌘Z)"
             aria-label="Undo"
             onClick={handleUndo}
-            className="p-1.5 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] disabled:opacity-35 cursor-pointer"
+            className="p-1.5 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] disabled:opacity-35 cursor-pointer shrink-0"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
@@ -5892,35 +5970,37 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
             title="Redo (⌘⇧Z)"
             aria-label="Redo"
             onClick={handleRedo}
-            className="p-1.5 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] disabled:opacity-35 cursor-pointer"
+            className="p-1.5 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] disabled:opacity-35 cursor-pointer shrink-0"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
-          <div className="w-px h-4 bg-[var(--ab-border)] mx-0.5" />
+          <div className="w-px h-4 bg-white/[0.08] mx-0.5 shrink-0" />
           <button
             type="button"
             aria-label="Zoom out"
             onClick={() => handleZoomBy(-0.12)}
-            className="p-1.5 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] cursor-pointer"
+            className="p-1.5 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] cursor-pointer shrink-0"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <span className="px-1 min-w-[40px] text-center">{Math.round(viewport.zoom * 100)}%</span>
+          <span className="px-1 min-w-[40px] text-center shrink-0">
+            {Math.round(viewport.zoom * 100)}%
+          </span>
           <button
             type="button"
             aria-label="Zoom in"
             onClick={() => handleZoomBy(0.12)}
-            className="p-1.5 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] cursor-pointer"
+            className="p-1.5 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] cursor-pointer shrink-0"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
-          <div className="w-px h-4 bg-[var(--ab-border)] mx-0.5" />
+          <div className="w-px h-4 bg-white/[0.08] mx-0.5 shrink-0" />
           <button
             type="button"
             aria-label="Fit board to view"
             title="Fit View (1)"
             onClick={() => handleFitViewport()}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] cursor-pointer whitespace-nowrap font-sans font-medium"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] cursor-pointer whitespace-nowrap font-sans font-medium shrink-0"
           >
             <Maximize2 className="w-3 h-3" /> Fit
           </button>
@@ -5929,7 +6009,7 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
               type="button"
               title="Zoom to AI Chat (Z)"
               onClick={() => handleCenterOnNode(chatNodes[0])}
-              className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] cursor-pointer whitespace-nowrap font-sans font-medium"
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] cursor-pointer whitespace-nowrap font-sans font-medium shrink-0"
             >
               Chat
             </button>
@@ -5939,7 +6019,7 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
             data-testid="ai-board-tidy-btn"
             title="Tidy Board Layout"
             onClick={handleTidyBoard}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] cursor-pointer whitespace-nowrap font-sans font-medium"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] cursor-pointer whitespace-nowrap font-sans font-medium shrink-0"
           >
             <LayoutGrid className="w-3 h-3" /> Tidy
           </button>
@@ -5949,12 +6029,43 @@ export const AiBoardCanvas: React.FC<AiBoardCanvasProps> = ({
               title="Keyboard Shortcuts (Shift + ?)"
               aria-label="Keyboard Shortcuts"
               onClick={onOpenShortcuts}
-              className="p-1.5 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] cursor-pointer"
+              className="p-1.5 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] cursor-pointer shrink-0"
             >
               <Keyboard className="w-3.5 h-3.5" />
             </button>
           )}
+          <div className="w-px h-4 bg-white/[0.08] mx-0.5 shrink-0" />
+          <button
+            type="button"
+            data-testid="canvas-zoom-bar-collapse-btn"
+            aria-label="Hide board tools"
+            title="Hide tools"
+            onClick={handleToggleToolsHidden}
+            className="min-w-[32px] min-h-[32px] rounded-lg inline-flex items-center justify-center text-[#8D99A6] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer shrink-0"
+          >
+            <ChevronDown className="w-3.5 h-3.5 md:rotate-0 rotate-180" />
+          </button>
         </div>
+
+        {/* Compact Corner Restore Pill when Board Toolbars Are Hidden */}
+        {effectiveToolsHidden && (
+          <button
+            type="button"
+            data-testid="canvas-tools-restore-pill"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleToggleToolsHidden();
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            aria-label="Show board tools"
+            className={`ab-toolbar absolute bottom-3 ${
+              copilotOpen ? 'right-3 md:right-[452px]' : 'right-3'
+            } ${LAYER_CLASS.CANVAS_HUD} inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 border border-[#F59E0B]/35 bg-[#111419]/95 backdrop-blur-md text-xs font-medium text-[#F8FAFC] shadow-xl hover:border-[#F59E0B]/70 active:scale-95 transition-all cursor-pointer`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#F59E0B]" />
+            <span>Tools</span>
+          </button>
+        )}
 
         {/* Wire Hint */}
         {wireDraft && (

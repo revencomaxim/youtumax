@@ -16,6 +16,7 @@ import {
   GitFork,
   Globe,
   GraduationCap,
+  History,
   Image as ImageIcon,
   Layers,
   LayoutTemplate,
@@ -27,22 +28,31 @@ import {
   Mic,
   MicOff,
   Minimize2,
-  PanelLeft,
+  Paperclip,
   Pause,
   Play,
   Plus,
   Presentation,
   Radio,
   Repeat2,
-  Settings,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Terminal,
   Trash2,
-  Wand2,
   X,
   Zap,
 } from 'lucide-react';
+import { AgentConfigPopover } from './agent/AgentConfigPopover';
+import { AgentToolsPopover, type AgentToolActionItem } from './agent/AgentToolsPopover';
+import {
+  type AgentPopoverKind,
+  countActiveToolsState,
+  hasNonDefaultAgentConfig,
+  insertComposerTriggerToken,
+  shouldShowLinkedContextStrip,
+  toggleAgentPopover,
+} from '../utils/aiAgentUiUtils';
 import {
   AiBoard,
   AiBoardChatMessage,
@@ -556,11 +566,40 @@ export const AiBoardChatNode: React.FC<AiBoardChatNodeProps> = ({
     const { heightPx, overflowY } = computeAutoResizeHeight({
       scrollHeight: el.scrollHeight,
       minHeight: 36,
-      maxHeight: 240,
+      maxHeight: 112,
     });
     el.style.height = `${heightPx}px`;
     el.style.overflowY = overflowY;
   }, [draft]);
+
+  const [activePopover, setActivePopover] = useState<AgentPopoverKind>(null);
+
+  useEffect(() => {
+    if (!activePopover) return;
+    const handleEsc = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setActivePopover(null);
+      }
+    };
+    const handleOutside = (ev: PointerEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (
+        target?.closest('[data-testid="ai-agent-config-popover"]') ||
+        target?.closest('[data-testid="ai-agent-tools-popover"]') ||
+        target?.closest('[data-testid="ai-board-chat-config-btn"]') ||
+        target?.closest('[data-testid="ai-board-chat-tools-btn"]')
+      ) {
+        return;
+      }
+      setActivePopover(null);
+    };
+    window.addEventListener('keydown', handleEsc);
+    window.addEventListener('pointerdown', handleOutside);
+    return () => {
+      window.removeEventListener('keydown', handleEsc);
+      window.removeEventListener('pointerdown', handleOutside);
+    };
+  }, [activePopover]);
 
   const handleApplyMention = (label: string) => {
     if (!activeTrigger) return;
@@ -993,21 +1032,19 @@ export const AiBoardChatNode: React.FC<AiBoardChatNodeProps> = ({
   return (
     <div
       data-testid={mobileFullScreen ? 'ai-board-mobile-chat' : `ai-board-chat-${node.id}`}
-      className={`ab-card relative flex flex-col transition-shadow ${
+      className={`ab-card relative flex flex-col min-h-0 transition-shadow bg-[#0B0D10] text-[#F3F4F6] ${
         mobileFullScreen || isFullscreen
-          ? 'w-full h-full min-h-0 flex-1 rounded-2xl border border-[var(--ab-border)] shadow-2xl'
-          : `rounded-2xl border shadow-2xl ${
+          ? 'w-full h-full flex-1 border border-white/[0.08] overflow-hidden'
+          : `rounded-2xl border shadow-2xl overflow-hidden ${
               isWireTargetActive
-                ? 'ring-2 ring-[var(--ab-accent)] border-[var(--ab-accent)]'
-                : 'border-[var(--ab-border)]'
+                ? 'ring-2 ring-[#F59E0B] border-[#F59E0B]'
+                : 'border-white/[0.08]'
             }`
       }`}
       style={{
         ...(mobileFullScreen || isFullscreen
           ? {}
           : { width: node.width, height: node.height }),
-        backgroundColor: 'var(--ab-surface)',
-        color: 'var(--ab-text)',
       }}
       onPointerDown={(e) => {
         if (!mobileFullScreen) e.stopPropagation();
@@ -1025,8 +1062,8 @@ export const AiBoardChatNode: React.FC<AiBoardChatNodeProps> = ({
       {!mobileFullScreen && !isFullscreen && (
         <button
           type="button"
-          aria-label="Connect wired source to AI Chat"
-          title="Drop wire here to feed sources into AI Chat"
+          aria-label="Connect wired source to AI Agent"
+          title="Drop wire here to feed sources into AI Agent"
           onClick={(e) => {
             e.stopPropagation();
             onCompleteWireToChat(node.id);
@@ -1037,408 +1074,376 @@ export const AiBoardChatNode: React.FC<AiBoardChatNodeProps> = ({
           }}
           className={`absolute -left-3 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full border-2 flex items-center justify-center transition-transform cursor-pointer z-20 ${
             isWireTargetActive
-              ? 'scale-125 bg-[var(--ab-accent)] border-white text-white shadow-lg'
-              : 'bg-[var(--ab-surface-elevated)] border-[var(--ab-accent)] text-[var(--ab-accent)] hover:scale-110'
+              ? 'scale-125 bg-[#F59E0B] border-white text-[#0B0D10] shadow-lg'
+              : 'bg-[#111419] border-[#F59E0B] text-[#F59E0B] hover:scale-110'
           }`}
         >
           <Plus className="w-3 h-3" />
         </button>
       )}
 
-      {/* Header */}
-      <div
-        onPointerDown={mobileFullScreen || isFullscreen ? undefined : onStartDrag}
-        className={`relative flex flex-col gap-2 px-3.5 py-2.5 border-b border-[var(--ab-border)] select-none shrink-0 ${
-          mobileFullScreen || isFullscreen ? '' : 'cursor-grab active:cursor-grabbing rounded-t-2xl'
-        }`}
-        style={{ backgroundColor: 'var(--ab-surface-elevated)' }}
-      >
-        <div className="flex items-center justify-between gap-2 min-w-0">
-          <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
-            <button
-              type="button"
-              aria-label="Toggle conversations list"
-              title="Conversations"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => setShowThreadsSidebar((s) => !s)}
-              className={`p-1.5 rounded-lg border cursor-pointer shrink-0 ${
-                showThreadsSidebar
-                  ? 'border-[var(--ab-accent)] bg-[var(--ab-accent-soft)] text-[var(--ab-accent)]'
-                  : 'border-[var(--ab-border)] text-[var(--ab-muted)] hover:text-[var(--ab-text)]'
-              }`}
-            >
-              <PanelLeft className="w-3.5 h-3.5" />
-            </button>
-
-            <div className="min-w-0 flex-1">
-              <div className="text-sm font-semibold truncate flex items-center gap-1.5">
-                <MessageSquare className="w-3.5 h-3.5 text-[var(--ab-accent)] shrink-0" />
-                <span className="truncate">
-                  {migrateLegacyBrandText(node.title || 'AI Agent')}
-                </span>
-              </div>
-              <div className="text-[11px] font-mono tabular-nums text-[var(--ab-muted)] flex items-center gap-1.5 truncate">
-                <button
-                  type="button"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() => setShowSourcesList((s) => !s)}
-                  className="underline decoration-dotted underline-offset-2 hover:text-[var(--ab-text)] cursor-pointer whitespace-nowrap"
-                >
-                  {resolvedContext.sources.length} active
-                  {resolvedContext.wiredGroupTitles.length > 0
-                    ? ` · ${resolvedContext.wiredGroupTitles.length} groups`
-                    : ''}
-                  {resolvedContext.pausedCount > 0 ? ` (${resolvedContext.pausedCount} paused)` : ''}
-                </button>
-                {resolvedContext.unwiredCount > 0 && onWireAllToChat && (
-                  <button
-                    type="button"
-                    data-testid="chat-wire-all-header-btn"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => onWireAllToChat(node.id)}
-                    title="Wire all groups & cards on this board into AI Agent"
-                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-semibold cursor-pointer hover:bg-amber-500/25"
-                  >
-                    <Link2 className="w-2.5 h-2.5" />
-                    Wire All (+{resolvedContext.unwiredCount})
-                  </button>
-                )}
-                <span>·</span>
-                <span className="text-emerald-400">AI Agent</span>
-              </div>
-            </div>
-          </div>
-
+      {/* 1-Row Slim Header */}
+      {(() => {
+        const configHasIndicator = hasNonDefaultAgentConfig({
+          focusPreset,
+          activeSkillId: effectiveSkillId,
+          productionFormat: node.chatProductionFormat || 'auto',
+        });
+        const autoFormat = detectProductionFormat({
+          manualOverride: 'auto',
+          toolMode: activeTool,
+          connectedContext: resolvedContext.contextPromptBlock,
+        });
+        const headerTitle = migrateLegacyBrandText(node.title || 'AI Agent');
+        return (
           <div
-            className="flex items-center gap-1 shrink-0"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            {onOpenApiModal && (
-              <button
-                type="button"
-                onClick={() => onOpenApiModal(node.id)}
-                title="Open API & Key Manager for this chat"
-                className="px-2 py-1 rounded-lg border border-[var(--ab-border)] text-[10px] font-mono font-bold text-cyan-400 hover:border-cyan-400 cursor-pointer"
-              >
-                API
-              </button>
-            )}
-
-            <button
-              type="button"
-              aria-label="Chat settings"
-              title="Chat settings (Sound More Human, Width)"
-              onClick={() => setShowSettingsPopover((s) => !s)}
-              className={`p-1.5 rounded-lg cursor-pointer ${
-                showSettingsPopover
-                  ? 'text-[var(--ab-accent)] bg-[var(--ab-accent-soft)]'
-                  : 'text-[var(--ab-muted)] hover:text-[var(--ab-text)]'
-              }`}
-            >
-              <Settings className="w-3.5 h-3.5" />
-            </button>
-
-            {!mobileFullScreen && onToggleFullscreen && (
-              <button
-                type="button"
-                aria-label={isFullscreen ? 'Exit fullscreen chat' : 'Fullscreen chat (F)'}
-                title="Toggle fullscreen (F)"
-                onClick={() => onToggleFullscreen(node.id)}
-                className="p-1.5 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-text)] cursor-pointer"
-              >
-                {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              </button>
-            )}
-
-            {!mobileFullScreen && onForkChat && (
-              <button
-                type="button"
-                aria-label="Fork AI Chat branch"
-                title="Fork chat with all wired sources"
-                onClick={() => onForkChat(node.id)}
-                className="p-1.5 rounded-lg text-[var(--ab-muted)] hover:text-[var(--ab-accent)] cursor-pointer"
-              >
-                <GitFork className="w-3.5 h-3.5" />
-              </button>
-            )}
-
-            {!mobileFullScreen && !isFullscreen && (
-              <button
-                type="button"
-                aria-label="Delete AI Chat node"
-                title="Remove chat node"
-                onClick={() => onDeleteNode(node.id)}
-                className="p-1.5 rounded-lg text-[var(--ab-muted)] hover:text-red-400 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div
-          className="flex items-center gap-1.5 min-w-0"
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <select
-            aria-label="Brand Voice DNA"
-            value={node.chatBrandId === null ? '__none__' : node.chatBrandId || board.brandId}
-            onChange={(e) =>
-              onUpdateNode(node.id, {
-                chatBrandId: e.target.value === '__none__' ? null : e.target.value,
-              })
-            }
-            className="text-[11px] font-medium px-2 py-1 rounded-lg border border-[var(--ab-border)] bg-[var(--ab-surface)] text-[var(--ab-text)] max-w-[110px] truncate cursor-pointer"
-          >
-            {brands.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-            <option value="__none__">No Brand</option>
-          </select>
-
-          <select
-            aria-label="AI Focus Mode"
-            value={effectiveSkillId ? `skill:${effectiveSkillId}` : focusPreset}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val === '__add_skill__') {
-                onOpenSkillTrainer?.();
-                return;
-              }
-              if (val.startsWith('skill:')) {
-                const sid = val.slice(6);
-                onUpdateNode(node.id, { chatSkillId: sid });
-                onSelectSkill?.(sid);
-              } else {
-                onUpdateNode(node.id, {
-                  chatSkillId: null,
-                  chatFocusPreset: val as ChatFocusPreset,
-                });
-                onSelectSkill?.(null);
-              }
-            }}
-            className={`text-[11px] font-medium px-2 py-1 rounded-lg border bg-[var(--ab-surface)] text-[var(--ab-text)] flex-1 min-w-0 truncate cursor-pointer ${
-              activeSkill ? 'border-amber-400' : 'border-[var(--ab-border)]'
+            onPointerDown={mobileFullScreen || isFullscreen ? undefined : onStartDrag}
+            className={`relative shrink-0 h-12 px-3 bg-[#111419] border-b border-white/[0.08] flex items-center justify-between gap-2 min-w-0 select-none ${
+              mobileFullScreen || isFullscreen ? '' : 'cursor-grab active:cursor-grabbing'
             }`}
           >
-            <optgroup label="Core AI Focus Modes">
-              {FOCUS_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </optgroup>
-            {customSkills.length > 0 && (
-              <optgroup label="Researched Specialist Skills">
-                {customSkills.map((sk) => (
-                  <option key={sk.id} value={`skill:${sk.id}`}>
-                    ★ {sk.name} ({sk.scope === 'today' ? 'Today' : 'Expert'})
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            <option value="__add_skill__">+ Add / Research a New Skill...</option>
-          </select>
-
-          {(() => {
-            const autoFormat = detectProductionFormat({
-              manualOverride: 'auto',
-              toolMode: activeTool,
-              connectedContext: resolvedContext.contextPromptBlock,
-            });
-            return (
-              <select
-                aria-label="Production Format"
-                data-testid="board-chat-format-select"
-                value={node.chatProductionFormat || 'auto'}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  onUpdateNode(node.id, {
-                    chatProductionFormat:
-                      val === 'auto' ? undefined : (val as ProductionFormat),
-                  });
-                }}
-                title="Output Production Format"
-                className="text-[11px] font-medium px-2 py-1 rounded-lg border border-white/[0.1] bg-[#121417] text-[#E4E4E7] max-w-[140px] truncate cursor-pointer"
-              >
-                <option value="auto">
-                  Auto · {PRODUCTION_FORMAT_META[autoFormat].shortLabel}
-                </option>
-                {ALL_PRODUCTION_FORMATS.map((fmt) => (
-                  <option key={fmt} value={fmt}>
-                    {PRODUCTION_FORMAT_META[fmt].label}
-                  </option>
-                ))}
-              </select>
-            );
-          })()}
-
-          {onOpenSkillTrainer && (
-            <button
-              type="button"
-              data-testid="ai-board-chat-add-skill-btn"
-              onClick={onOpenSkillTrainer}
-              title="Train & research a custom Specialist Skill"
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
-                activeSkill
-                  ? 'border-[#D6A662]/50 bg-[#D6A662]/15 text-[#D6A662]'
-                  : 'border-white/[0.1] text-[#D4D4D8] hover:border-white/[0.22]'
-              }`}
-            >
-              <GraduationCap className="w-3.5 h-3.5" />
-              <span>{activeSkill ? 'Skill' : '+ Skill'}</span>
-            </button>
-          )}
-        </div>
-
-        {activeSkill && (
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg border border-amber-500/35 bg-amber-500/10 text-[10px]"
-          >
-            <div className="min-w-0 flex items-center gap-1.5">
-              <GraduationCap className="w-3 h-3 text-amber-400 shrink-0" />
-              <span className="truncate font-semibold text-amber-300">
-                Active Skill: {activeSkill.name}
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <Sparkles className="w-4 h-4 text-[#F59E0B] shrink-0" />
+              <span className="text-sm font-semibold tracking-tight text-[#F3F5F7] truncate">
+                {headerTitle}
               </span>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {onOpenSkillTrainer && (
+
+            <div
+              className="flex items-center gap-1 shrink-0"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                aria-label="New AI Agent conversation"
+                title="New conversation"
+                onClick={() => {
+                  setActivePopover(null);
+                  handleCreateThread();
+                }}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-white/[0.08] bg-[#0B0D10] text-zinc-200 hover:text-white hover:border-white/[0.20] transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4 text-[#F59E0B]" />
+              </button>
+
+              <button
+                type="button"
+                aria-label="Toggle conversations list"
+                title="Chat history"
+                aria-expanded={showThreadsSidebar}
+                onClick={() => {
+                  setActivePopover(null);
+                  setShowThreadsSidebar((s) => !s);
+                }}
+                className={`min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                  showThreadsSidebar
+                    ? 'border-[#F59E0B]/50 bg-[#F59E0B]/15 text-[#F59E0B]'
+                    : 'border-white/[0.08] bg-[#0B0D10] text-zinc-300 hover:text-white hover:border-white/[0.18]'
+                }`}
+              >
+                <History className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                data-testid="ai-board-chat-config-btn"
+                aria-label="Open AI Agent configuration"
+                title="AI Agent configuration"
+                aria-expanded={activePopover === 'config'}
+                onClick={() => setActivePopover((cur) => toggleAgentPopover(cur, 'config'))}
+                className={`relative min-h-[36px] px-2.5 inline-flex items-center justify-center gap-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                  activePopover === 'config'
+                    ? 'border-[#F59E0B]/60 bg-[#F59E0B]/15 text-[#F59E0B]'
+                    : 'border-white/[0.08] bg-[#0B0D10] text-zinc-200 hover:text-white hover:border-white/[0.18]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span className="text-[11px]">Config</span>
+                {configHasIndicator && (
+                  <span
+                    aria-label="Custom configuration active"
+                    className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0"
+                  />
+                )}
+              </button>
+
+              {!mobileFullScreen && onToggleFullscreen && (
                 <button
                   type="button"
-                  onClick={onOpenSkillTrainer}
-                  className="underline text-amber-300 cursor-pointer"
+                  aria-label={isFullscreen ? 'Exit fullscreen chat' : 'Fullscreen chat (F)'}
+                  title="Toggle fullscreen (F)"
+                  onClick={() => onToggleFullscreen(node.id)}
+                  className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.06] cursor-pointer transition-colors"
                 >
-                  Edit
+                  {isFullscreen ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  onUpdateNode(node.id, { chatSkillId: null });
-                  onSelectSkill?.(null);
-                }}
-                className="text-amber-300 hover:text-white cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
             </div>
+
+            <AgentConfigPopover
+              isOpen={activePopover === 'config'}
+              onClose={() => setActivePopover(null)}
+              brands={brands}
+              selectedBrandId={
+                node.chatBrandId === null ? '__none__' : node.chatBrandId || board.brandId
+              }
+              allowNoBrand
+              onSelectBrand={(val) =>
+                onUpdateNode(node.id, {
+                  chatBrandId: val === '__none__' ? null : val,
+                })
+              }
+              focusOptions={FOCUS_OPTIONS}
+              focusPreset={focusPreset}
+              onSelectFocusPreset={(preset) => {
+                onUpdateNode(node.id, {
+                  chatSkillId: null,
+                  chatFocusPreset: preset,
+                });
+                onSelectSkill?.(null);
+              }}
+              customSkills={customSkills}
+              activeSkillId={effectiveSkillId}
+              onSelectSkill={(sid) => {
+                onUpdateNode(node.id, { chatSkillId: sid });
+                onSelectSkill?.(sid);
+              }}
+              onOpenSkillTrainer={onOpenSkillTrainer}
+              extraSections={
+                <div className="space-y-3 pt-2 border-t border-white/[0.08]">
+                  {/* Output Production Format */}
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor={`board-chat-format-${node.id}`}
+                      className="block text-[10px] font-mono uppercase tracking-wider text-zinc-400"
+                    >
+                      Output Format
+                    </label>
+                    <select
+                      id={`board-chat-format-${node.id}`}
+                      aria-label="Production Format"
+                      data-testid="board-chat-format-select"
+                      value={node.chatProductionFormat || 'auto'}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        onUpdateNode(node.id, {
+                          chatProductionFormat:
+                            val === 'auto' ? undefined : (val as ProductionFormat),
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#0B0D10] text-sm sm:text-xs text-zinc-100 focus:outline-none focus:border-[#F59E0B]/60 cursor-pointer"
+                    >
+                      <option value="auto">
+                        Auto · {PRODUCTION_FORMAT_META[autoFormat].shortLabel}
+                      </option>
+                      {ALL_PRODUCTION_FORMATS.map((fmt) => (
+                        <option key={fmt} value={fmt}>
+                          {PRODUCTION_FORMAT_META[fmt].label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Wired Sources Status & 1-Click Wire All */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+                        Wired Sources
+                      </span>
+                      <span className="text-[10px] font-mono text-zinc-500 tabular-nums">
+                        {resolvedContext.sources.length} active
+                        {resolvedContext.pausedCount > 0
+                          ? ` · ${resolvedContext.pausedCount} paused`
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowSourcesList((s) => !s);
+                          setActivePopover(null);
+                        }}
+                        className="flex-1 px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#0B0D10] hover:border-white/[0.18] text-[11px] font-medium text-zinc-200 cursor-pointer transition-colors"
+                      >
+                        {showSourcesList ? 'Hide Sources' : 'Inspect Sources'}
+                      </button>
+                      {resolvedContext.unwiredCount > 0 && onWireAllToChat && (
+                        <button
+                          type="button"
+                          data-testid="chat-wire-all-header-btn"
+                          onClick={() => {
+                            onWireAllToChat(node.id);
+                            setActivePopover(null);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#F59E0B]/15 border border-[#F59E0B]/45 text-[#F59E0B] text-[11px] font-semibold cursor-pointer hover:bg-[#F59E0B]/25 transition-colors"
+                        >
+                          <Link2 className="w-3 h-3" />
+                          Wire All (+{resolvedContext.unwiredCount})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Chat Preferences */}
+                  <div className="space-y-2 pt-2 border-t border-white/[0.08] text-[11px] text-zinc-300">
+                    <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+                      Preferences
+                    </div>
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span>Sound More Human</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.soundMoreHuman}
+                        onChange={(e) => updateSettings({ soundMoreHuman: e.target.checked })}
+                        className="accent-[#F59E0B]"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span>Watch Video Frames</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.watchVideoFrames}
+                        onChange={(e) => updateSettings({ watchVideoFrames: e.target.checked })}
+                        className="accent-[#F59E0B]"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span>Auto Send Recording</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.autoSendRecording}
+                        onChange={(e) => updateSettings({ autoSendRecording: e.target.checked })}
+                        className="accent-[#F59E0B]"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span>Live Transcript</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.showTranscriptRecording}
+                        onChange={(e) =>
+                          updateSettings({ showTranscriptRecording: e.target.checked })
+                        }
+                        className="accent-[#F59E0B]"
+                      />
+                    </label>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div>
+                        <div className="text-[10px] text-zinc-500 mb-1">Font Size</div>
+                        <select
+                          value={settings.fontSize}
+                          onChange={(e) =>
+                            updateSettings({
+                              fontSize: e.target.value as ChatNodeSettings['fontSize'],
+                            })
+                          }
+                          className="w-full rounded-lg border border-white/[0.08] bg-[#0B0D10] px-2 py-1 text-xs text-zinc-200"
+                        >
+                          <option value="sm">Small</option>
+                          <option value="md">Medium</option>
+                          <option value="lg">Large</option>
+                          <option value="xl">Extra Large</option>
+                        </select>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-zinc-500 mb-1">Message Width</div>
+                        <select
+                          value={settings.messageWidth}
+                          onChange={(e) =>
+                            updateSettings({
+                              messageWidth: e.target.value as ChatNodeSettings['messageWidth'],
+                            })
+                          }
+                          className="w-full rounded-lg border border-white/[0.08] bg-[#0B0D10] px-2 py-1 text-xs text-zinc-200"
+                        >
+                          <option value="compact">Compact</option>
+                          <option value="balanced">Balanced</option>
+                          <option value="wide">Wide</option>
+                          <option value="full">Full Width</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Node Utilities (Clear Chat, API, Fork, Delete on Canvas) */}
+                  <div className="pt-2 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5">
+                      {onOpenApiModal && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActivePopover(null);
+                            onOpenApiModal(node.id);
+                          }}
+                          className="px-2 py-1 rounded-md border border-white/[0.08] bg-[#0B0D10] text-[10px] font-mono font-bold text-cyan-400 hover:border-cyan-400 cursor-pointer"
+                        >
+                          API
+                        </button>
+                      )}
+                      {!mobileFullScreen && onForkChat && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActivePopover(null);
+                            onForkChat(node.id);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/[0.08] bg-[#0B0D10] text-[10.5px] text-zinc-300 hover:text-white cursor-pointer"
+                        >
+                          <GitFork className="w-3 h-3" />
+                          Fork
+                        </button>
+                      )}
+                      {!mobileFullScreen && !isFullscreen && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActivePopover(null);
+                            onDeleteNode(node.id);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-red-500/30 bg-red-500/10 text-[10.5px] text-red-300 hover:bg-red-500/20 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Remove
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        commitMessagesForActiveThread(
+                          [
+                            {
+                              id: `msg-clear-${Date.now()}`,
+                              role: 'assistant',
+                              text: `Thread cleared. ${resolvedContext.sources.length} wired sources remain active.`,
+                              toolMode: 'chat',
+                              connectedSourceCount: resolvedContext.sources.length,
+                              createdAt: new Date().toISOString(),
+                            },
+                          ],
+                          {},
+                          ''
+                        );
+                        setActivePopover(null);
+                      }}
+                      className="px-2 py-1 rounded-md bg-red-500/15 border border-red-500/35 text-red-300 text-[10.5px] font-semibold cursor-pointer hover:bg-red-500/25"
+                    >
+                      Clear Chat
+                    </button>
+                  </div>
+                </div>
+              }
+            />
           </div>
-        )}
-
-        {/* Settings Gear Popover */}
-        {showSettingsPopover && (
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            className="absolute right-3 top-full mt-1.5 w-72 rounded-xl border border-[var(--ab-border)] shadow-2xl p-3.5 z-50 space-y-2.5 text-xs"
-            style={{ backgroundColor: 'var(--ab-surface)' }}
-          >
-            <div className="flex items-center justify-between font-bold text-[11px] uppercase tracking-wider text-amber-400">
-              <span>Chat Preferences</span>
-              <button type="button" onClick={() => setShowSettingsPopover(false)}>
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <label className="flex items-center justify-between gap-2 cursor-pointer">
-              <span>Sound More Human Mode</span>
-              <input
-                type="checkbox"
-                checked={settings.soundMoreHuman}
-                onChange={(e) => updateSettings({ soundMoreHuman: e.target.checked })}
-              />
-            </label>
-            <label className="flex items-center justify-between gap-2 cursor-pointer">
-              <span>Watch Video Frames (Visual AI)</span>
-              <input
-                type="checkbox"
-                checked={settings.watchVideoFrames}
-                onChange={(e) => updateSettings({ watchVideoFrames: e.target.checked })}
-              />
-            </label>
-            <label className="flex items-center justify-between gap-2 cursor-pointer">
-              <span>Auto Send After Recording</span>
-              <input
-                type="checkbox"
-                checked={settings.autoSendRecording}
-                onChange={(e) => updateSettings({ autoSendRecording: e.target.checked })}
-              />
-            </label>
-            <label className="flex items-center justify-between gap-2 cursor-pointer">
-              <span>View Transcript When Recording</span>
-              <input
-                type="checkbox"
-                checked={settings.showTranscriptRecording}
-                onChange={(e) => updateSettings({ showTranscriptRecording: e.target.checked })}
-              />
-            </label>
-
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <div>
-                <div className="text-[10px] text-[var(--ab-muted)] mb-1">Font Size</div>
-                <select
-                  value={settings.fontSize}
-                  onChange={(e) =>
-                    updateSettings({ fontSize: e.target.value as ChatNodeSettings['fontSize'] })
-                  }
-                  className="w-full rounded-lg border border-[var(--ab-border)] bg-[var(--ab-surface-subtle)] px-2 py-1 text-xs"
-                >
-                  <option value="sm">Small</option>
-                  <option value="md">Medium</option>
-                  <option value="lg">Large</option>
-                  <option value="xl">Extra Large</option>
-                </select>
-              </div>
-              <div>
-                <div className="text-[10px] text-[var(--ab-muted)] mb-1">Message Width</div>
-                <select
-                  value={settings.messageWidth}
-                  onChange={(e) =>
-                    updateSettings({
-                      messageWidth: e.target.value as ChatNodeSettings['messageWidth'],
-                    })
-                  }
-                  className="w-full rounded-lg border border-[var(--ab-border)] bg-[var(--ab-surface-subtle)] px-2 py-1 text-xs"
-                >
-                  <option value="compact">Compact</option>
-                  <option value="balanced">Balanced</option>
-                  <option value="wide">Wide</option>
-                  <option value="full">Full Width</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="pt-1.5 border-t border-[var(--ab-border)] flex justify-between items-center">
-              <span className="text-[10px] text-[var(--ab-muted)]">Reset current thread</span>
-              <button
-                type="button"
-                onClick={() => {
-                  commitMessagesForActiveThread(
-                    [
-                      {
-                        id: `msg-clear-${Date.now()}`,
-                        role: 'assistant',
-                        text: `Thread cleared. ${resolvedContext.sources.length} wired sources remain active.`,
-                        toolMode: 'chat',
-                        connectedSourceCount: resolvedContext.sources.length,
-                        createdAt: new Date().toISOString(),
-                      },
-                    ],
-                    {},
-                    ''
-                  );
-                  setShowSettingsPopover(false);
-                }}
-                className="px-2 py-1 rounded bg-red-500/15 border border-red-500/35 text-red-300 text-[10px] font-semibold cursor-pointer hover:bg-red-500/25"
-              >
-                Clear Chat
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+        );
+      })()}
 
       {/* Wired Sources Popover Strip with 1-Click Wire All & Per-Wire Pause/Resume */}
       {showSourcesList && (
@@ -1627,7 +1632,8 @@ export const AiBoardChatNode: React.FC<AiBoardChatNodeProps> = ({
         <div
           ref={scrollRef}
           onWheel={(e) => e.stopPropagation()}
-          className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5"
+          style={{ WebkitOverflowScrolling: 'touch' }}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-3.5 py-3.5 space-y-3.5"
         >
           {messages.map((msg, msgIdx) => {
             const hookChips =
@@ -2147,23 +2153,83 @@ export const AiBoardChatNode: React.FC<AiBoardChatNodeProps> = ({
         </div>
       </div>
 
-      {/* Inline Tool Chips + Pre-Send Token Meter + Composer */}
-      <div
-        className="relative border-t border-[var(--ab-border)] px-3.5 pt-2 pb-2.5 rounded-b-2xl"
-        style={{ backgroundColor: 'var(--ab-surface-subtle)' }}
-      >
+      {/* Slim Conditional Context Strip — renders ONLY when active tool, skill, or attachment is set */}
+      {(() => {
+        const activeToolChip =
+          activeTool !== 'chat' ? TOOL_CHIPS.find((c) => c.id === activeTool) || null : null;
+        const showStrip = shouldShowLinkedContextStrip({
+          hasActiveToolChip: Boolean(activeToolChip || activeSkill),
+          hasAttachment: Boolean(attachmentImageDataUrl),
+        });
+        if (!showStrip) return null;
+
+        return (
+          <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] px-3 py-1.5 border-t border-white/[0.06] bg-[#0B0D10] min-w-0">
+            {activeToolChip && (
+              <span className="inline-flex items-center gap-1.5 pl-2 pr-1 py-1 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[11px] text-[#F59E0B] font-medium shrink-0">
+                <span>{activeToolChip.label}</span>
+                <button
+                  type="button"
+                  aria-label={`Clear ${activeToolChip.label} mode`}
+                  onClick={() => setActiveTool('chat')}
+                  className="p-0.5 rounded hover:bg-[#0B0D10]/50 text-[#F59E0B] hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {activeSkill && (
+              <span className="inline-flex items-center gap-1.5 pl-2 pr-1 py-1 rounded-md border border-[#F59E0B]/35 bg-[#111419] text-[11px] text-zinc-200 shrink-0 max-w-[200px]">
+                <GraduationCap className="w-3 h-3 text-[#F59E0B] shrink-0" />
+                <span className="truncate">{activeSkill.name}</span>
+                <button
+                  type="button"
+                  aria-label="Clear active skill"
+                  onClick={() => {
+                    onUpdateNode(node.id, { chatSkillId: null });
+                    onSelectSkill?.(null);
+                  }}
+                  className="p-0.5 rounded hover:bg-white/[0.08] text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {attachmentImageDataUrl && (
+              <span className="inline-flex items-center gap-1.5 pl-1.5 pr-1 py-0.5 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[11px] shrink-0">
+                <img
+                  src={attachmentImageDataUrl}
+                  alt="Attached image for visual analysis"
+                  className="w-5 h-5 rounded object-cover"
+                />
+                <span className="text-[#F59E0B] font-medium">Image</span>
+                <button
+                  type="button"
+                  aria-label="Remove attached image"
+                  onClick={() => setAttachmentImageDataUrl(null)}
+                  className="p-0.5 text-[#F59E0B] hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* 1-Row Clean Composer */}
+      <div className="relative shrink-0 px-3 pt-2 pb-[calc(12px+env(safe-area-inset-bottom))] md:pb-3 border-t border-white/[0.08] bg-[#111419]">
         {/* Slash / Mention Popover */}
         {activeTrigger?.type === 'slash' && slashCandidates.length > 0 && (
           <div
             data-testid="slash-prompt-menu"
-            className="absolute left-3.5 right-3.5 bottom-full mb-2 rounded-xl border border-[var(--ab-border)] shadow-2xl overflow-hidden z-50"
-            style={{ backgroundColor: 'var(--ab-surface)' }}
+            className="absolute left-3 right-3 bottom-full mb-2 rounded-xl border border-white/[0.08] bg-[#111419] shadow-2xl overflow-hidden z-40"
           >
-            <div className="px-3 py-1.5 text-[10px] font-mono uppercase tracking-wider text-[var(--ab-muted)] border-b border-[var(--ab-border)] flex items-center justify-between">
+            <div className="px-3 py-1.5 text-[10px] font-mono uppercase tracking-wider text-zinc-400 border-b border-white/[0.08] flex items-center justify-between">
               <span>Slash Prompts</span>
               <span>Enter to insert</span>
             </div>
-            <div className="max-h-56 overflow-y-auto">
+            <div className="max-h-56 overflow-y-auto overscroll-contain">
               {slashCandidates.map((item, idx) => (
                 <button
                   key={item.id}
@@ -2171,16 +2237,16 @@ export const AiBoardChatNode: React.FC<AiBoardChatNodeProps> = ({
                   onClick={() => handleApplySlash(item)}
                   className={`w-full text-left px-3 py-2 flex items-start justify-between gap-2 text-xs cursor-pointer transition-colors ${
                     idx === popoverIndex % slashCandidates.length
-                      ? 'bg-[var(--ab-accent-soft)] text-[var(--ab-text)]'
-                      : 'hover:bg-[var(--ab-surface-elevated)]'
+                      ? 'bg-[#F59E0B]/15 text-white'
+                      : 'hover:bg-white/[0.05] text-zinc-200'
                   }`}
                 >
                   <div className="min-w-0">
                     <div className="font-semibold flex items-center gap-1.5">
-                      <span className="font-mono text-[var(--ab-accent)]">{item.command}</span>
+                      <span className="font-mono text-[#F59E0B]">{item.command}</span>
                       <span className="truncate">{item.label}</span>
                     </div>
-                    <div className="text-[11px] text-[var(--ab-muted)] truncate">
+                    <div className="text-[11px] text-zinc-400 truncate">
                       {item.description}
                     </div>
                   </div>
@@ -2216,380 +2282,287 @@ export const AiBoardChatNode: React.FC<AiBoardChatNodeProps> = ({
           />
         )}
 
-        {/* Tool Selector Strip — Click & Drag Left/Right to Swipe All Options */}
-        <div
-          className="relative flex items-center pb-2"
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          {toolScrollHints.left && (
-            <button
-              type="button"
-              aria-label="Scroll chat options left"
-              data-testid="ai-chat-tools-scroll-left"
-              onClick={() => {
-                toolStripRef.current?.scrollBy({ left: -160, behavior: 'smooth' });
-              }}
-              className="absolute left-0 top-0 bottom-2 z-10 w-6 flex items-center justify-center rounded-l-lg border border-[var(--ab-border)] text-[var(--ab-text)] shadow-md cursor-pointer"
-              style={{ backgroundColor: 'var(--ab-surface)' }}
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-          )}
-          <div
-            ref={toolStripRef}
-            data-testid="ai-chat-tool-strip"
-            title="Click and drag left/right or scroll to browse all tools"
-            onScroll={syncToolScrollHints}
-            onWheel={(e) => {
-              const el = toolStripRef.current;
-              if (!el) return;
-              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                e.stopPropagation();
-                el.scrollLeft += e.deltaY;
-                syncToolScrollHints();
-              }
-            }}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              const el = toolStripRef.current;
-              if (!el) return;
-              toolDragRef.current = {
-                isDown: true,
-                pointerId: e.pointerId,
-                startX: e.clientX,
-                startScrollLeft: el.scrollLeft,
-                didDrag: false,
-              };
-              try {
-                el.setPointerCapture(e.pointerId);
-              } catch {
-                // ignore if unsupported
-              }
-            }}
-            onPointerMove={(e) => {
-              const drag = toolDragRef.current;
-              const el = toolStripRef.current;
-              if (!drag.isDown || !el) return;
-              e.stopPropagation();
-              const dx = e.clientX - drag.startX;
-              if (!drag.didDrag && Math.abs(dx) > 5) {
-                drag.didDrag = true;
-                setIsDraggingTools(true);
-              }
-              if (drag.didDrag) {
-                el.scrollLeft = drag.startScrollLeft - dx;
-                syncToolScrollHints();
-              }
-            }}
-            onPointerUp={(e) => {
-              const drag = toolDragRef.current;
-              const el = toolStripRef.current;
-              if (drag.pointerId !== null && el) {
-                try {
-                  el.releasePointerCapture(drag.pointerId);
-                } catch {
-                  // ignore
-                }
-              }
-              drag.isDown = false;
-              drag.pointerId = null;
-              if (isDraggingTools) {
-                setIsDraggingTools(false);
-              }
-              // Keep didDrag flag briefly so click event fired immediately after mouseup does not accidentally toggle a chip
-              window.setTimeout(() => {
-                toolDragRef.current.didDrag = false;
-              }, 40);
-            }}
-            onPointerCancel={() => {
-              toolDragRef.current.isDown = false;
-              toolDragRef.current.pointerId = null;
-              toolDragRef.current.didDrag = false;
-              setIsDraggingTools(false);
-            }}
-            className={`flex items-center gap-1 overflow-x-auto no-scrollbar select-none w-full ${
-              isDraggingTools ? 'cursor-grabbing' : 'cursor-grab'
-            } ${toolScrollHints.left ? 'pl-7' : ''} ${toolScrollHints.right ? 'pr-7' : ''}`}
-            style={{ touchAction: 'pan-x' }}
-          >
-            {TOOL_CHIPS.map((chip) => {
-              const Icon = chip.icon;
-              const active = activeTool === chip.id;
-              return (
-                <button
-                  key={chip.id}
-                  type="button"
-                  draggable={false}
-                  onClick={() => {
-                    if (toolDragRef.current.didDrag) return;
-                    setActiveTool((cur) => (cur === chip.id ? 'chat' : chip.id));
-                  }}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap shrink-0 ${
-                    isDraggingTools ? 'cursor-grabbing' : 'cursor-pointer'
-                  } ${
-                    active
-                      ? 'border-[var(--ab-accent)] text-white'
-                      : 'border-[var(--ab-border)] text-[var(--ab-muted)] hover:text-[var(--ab-text)]'
-                  }`}
-                  style={
-                    active
-                      ? { backgroundColor: 'var(--ab-accent)' }
-                      : { backgroundColor: 'var(--ab-surface)' }
-                  }
+        {/* Categorized + Tools Popover */}
+        {(() => {
+          const quickAuditItems: AgentToolActionItem[] = TOOL_CHIPS.map((chip) => {
+            const Icon = chip.icon;
+            const active = activeTool === chip.id;
+            return {
+              id: `tool-${chip.id}`,
+              label: chip.label,
+              active,
+              icon: <Icon className="w-3.5 h-3.5 text-[#F59E0B]" />,
+              onClick: () => setActiveTool((cur) => (cur === chip.id ? 'chat' : chip.id)),
+            };
+          });
+
+          const boardActionItems: AgentToolActionItem[] = [
+            ...(onWireAllToChat
+              ? [
+                  {
+                    id: 'wire-all-board-groups',
+                    label:
+                      resolvedContext.unwiredCount > 0
+                        ? `Wire All Board Groups (+${resolvedContext.unwiredCount})`
+                        : 'Wire All Board Groups',
+                    testId: 'ai-board-tool-wire-all',
+                    icon: <Link2 className="w-3.5 h-3.5 text-[#F59E0B]" />,
+                    onClick: () => onWireAllToChat(node.id),
+                  },
+                ]
+              : []),
+            {
+              id: 'inspect-wired-sources',
+              label: `Wired Sources (${resolvedContext.sources.length} active)`,
+              active: showSourcesList,
+              icon: <Layers className="w-3.5 h-3.5 text-zinc-400" />,
+              onClick: () => setShowSourcesList((s) => !s),
+            },
+            ...(onCreateReadyPostFromChat
+              ? [
+                  {
+                    id: 'done-ready-post',
+                    label: 'Move to Ready Post (/done)',
+                    testId: 'chat-done-ready-post-btn',
+                    icon: <Check className="w-3.5 h-3.5 text-emerald-400" />,
+                    onClick: () => {
+                      void handleSend('/done');
+                    },
+                  },
+                ]
+              : []),
+          ];
+
+          const activeToolsCount = countActiveToolsState({ activeTool });
+
+          return (
+            <>
+              <AgentToolsPopover
+                isOpen={activePopover === 'tools'}
+                onClose={() => setActivePopover(null)}
+                quickAuditItems={quickAuditItems}
+                onTriggerMention={() => {
+                  const { nextDraft, nextCaretPos } = insertComposerTriggerToken(draft, '@');
+                  setDraft(nextDraft);
+                  setCaretPos(nextCaretPos);
+                  setPopoverIndex(0);
+                  requestAnimationFrame(() => {
+                    textareaRef.current?.focus();
+                    textareaRef.current?.setSelectionRange(nextCaretPos, nextCaretPos);
+                  });
+                }}
+                onTriggerSlashPrompts={() => {
+                  const { nextDraft, nextCaretPos } = insertComposerTriggerToken(draft, '/');
+                  setDraft(nextDraft);
+                  setCaretPos(nextCaretPos);
+                  setPopoverIndex(0);
+                  requestAnimationFrame(() => {
+                    textareaRef.current?.focus();
+                    textareaRef.current?.setSelectionRange(nextCaretPos, nextCaretPos);
+                  });
+                }}
+                boardActionItems={boardActionItems}
+              />
+
+              {/* Input Row (Single-Input Rule: collapses when global AI Agent panel is open) */}
+              {suppressComposer ? (
+                <div
+                  data-testid="ai-board-chat-suppressed-composer"
+                  className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#0B0D10] px-3 py-2 text-xs text-zinc-400"
                 >
-                  <Icon className="w-3 h-3 pointer-events-none" />
-                  {chip.label}
-                </button>
-              );
-            })}
-          </div>
-          {toolScrollHints.right && (
-            <button
-              type="button"
-              aria-label="Scroll chat options right"
-              data-testid="ai-chat-tools-scroll-right"
-              onClick={() => {
-                toolStripRef.current?.scrollBy({ left: 160, behavior: 'smooth' });
-              }}
-              className="absolute right-0 top-0 bottom-2 z-10 w-6 flex items-center justify-center rounded-r-lg border border-[var(--ab-border)] text-[var(--ab-text)] shadow-md cursor-pointer"
-              style={{ backgroundColor: 'var(--ab-surface)' }}
-            >
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
+                  <span className="inline-flex items-center gap-1.5 truncate">
+                    <Sparkles className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+                    <span className="truncate">AI Agent panel active — type prompts there</span>
+                  </span>
+                  {onFocusCopilot && (
+                    <button
+                      type="button"
+                      onClick={onFocusCopilot}
+                      className="px-2 py-1 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B] text-[11px] font-semibold hover:bg-[#F59E0B]/20 cursor-pointer shrink-0 active:scale-[0.97]"
+                    >
+                      Switch here
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div
+                  className={`flex items-end gap-1.5 rounded-xl border px-2 py-1.5 bg-[#0B0D10] min-w-0 ${
+                    isRecordingVoice
+                      ? 'border-red-500/60'
+                      : 'border-white/[0.10] focus-within:border-[#F59E0B]/50'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    data-testid="ai-board-chat-tools-btn"
+                    title="Quick audits, references, and board actions"
+                    aria-label="Open AI Agent tools"
+                    aria-expanded={activePopover === 'tools'}
+                    onClick={() => setActivePopover((cur) => toggleAgentPopover(cur, 'tools'))}
+                    className={`relative min-h-[36px] px-2.5 rounded-lg border inline-flex items-center justify-center gap-1 text-xs font-medium shrink-0 cursor-pointer transition-colors ${
+                      activePopover === 'tools' || activeToolsCount > 0
+                        ? 'border-[#F59E0B]/55 bg-[#F59E0B]/15 text-[#F59E0B]'
+                        : 'border-white/[0.08] bg-[#111419] text-zinc-200 hover:text-white hover:border-white/[0.18]'
+                    }`}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span className="text-[11px] hidden xs:inline sm:inline">Tools</span>
+                    {activeToolsCount > 0 && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0" />
+                    )}
+                  </button>
 
-        {/* Attached Image Preview */}
-        {attachmentImageDataUrl && (
-          <div className="mb-2 flex items-center gap-2 rounded-lg border border-[var(--ab-border)] p-1.5 bg-[var(--ab-surface)]">
-            <img
-              src={attachmentImageDataUrl}
-              alt="Attached image for multimodal analysis"
-              className="w-10 h-10 rounded object-cover"
-            />
-            <span className="text-[11px] text-[var(--ab-muted)] flex-1">
-              Image attached for visual analysis
-            </span>
-            <button
-              type="button"
-              onClick={() => setAttachmentImageDataUrl(null)}
-              className="p-1 text-[var(--ab-muted)] hover:text-red-400"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
-        {/* Input Row (Single-Input Rule: collapses when swipeable AI Agent panel is open) */}
-        {suppressComposer ? (
-          <div
-            data-testid="ai-board-chat-suppressed-composer"
-            className="flex items-center justify-between gap-2 rounded-xl border border-[#222B35] bg-[#0B0E11]/85 px-3 py-2 text-xs text-[#8D99A6]"
-          >
-            <span className="inline-flex items-center gap-1.5 truncate">
-              <Sparkles className="w-3.5 h-3.5 text-[#E89D3C] shrink-0" />
-              <span className="truncate">AI Agent panel active — type prompts there</span>
-            </span>
-            {onFocusCopilot && (
-              <button
-                type="button"
-                onClick={onFocusCopilot}
-                className="px-2 py-0.5 rounded-md border border-[#E89D3C]/40 bg-[#E89D3C]/10 text-[#E89D3C] text-[11px] font-semibold hover:bg-[#E89D3C]/20 cursor-pointer shrink-0 active:scale-[0.97]"
-              >
-                Switch here
-              </button>
-            )}
-          </div>
-        ) : (
-        <div
-          className="flex items-end gap-2 rounded-xl border border-[var(--ab-border)] px-2.5 py-2 focus-within:border-[var(--ab-accent)]"
-          style={{ backgroundColor: 'var(--ab-surface)' }}
-        >
-          <button
-            type="button"
-            title="Attach image/screenshot for Gemini Vision"
-            aria-label="Attach image to chat"
-            onClick={() => attachInputRef.current?.click()}
-            className="w-8 h-8 rounded-lg flex items-center justify-center border border-[var(--ab-border)] text-[var(--ab-muted)] hover:text-[var(--ab-text)] shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            data-testid="ai-board-chat-mic-btn"
-            title={
-              isRecordingVoice
-                ? 'Listening... click to stop recording'
-                : 'Speak prompt directly into AI Agent'
-            }
-            aria-label="Voice prompt dictation"
-            onClick={() => {
-              if (isRecordingVoice) {
-                try {
-                  speechRecRef.current?.stop?.();
-                } catch {
-                  // ignore
-                }
-                setIsRecordingVoice(false);
-                return;
-              }
-              const win = window as unknown as {
-                SpeechRecognition?: new () => {
-                  continuous: boolean;
-                  interimResults: boolean;
-                  lang: string;
-                  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-                  onerror: (() => void) | null;
-                  onend: (() => void) | null;
-                  start: () => void;
-                  stop: () => void;
-                };
-                webkitSpeechRecognition?: new () => {
-                  continuous: boolean;
-                  interimResults: boolean;
-                  lang: string;
-                  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-                  onerror: (() => void) | null;
-                  onend: (() => void) | null;
-                  start: () => void;
-                  stop: () => void;
-                };
-              };
-              const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
-              if (!SpeechRec) {
-                const samplePrompt =
-                  'Synthesize all my wired groups (My Business, My Voice, Hooks, New Video Ideas, Expert Brain, Inspiration) into a 45s cinematic script.';
-                setDraft(samplePrompt);
-                textareaRef.current?.focus();
-                return;
-              }
-              try {
-                const rec = new SpeechRec();
-                rec.continuous = false;
-                rec.interimResults = settings.showTranscriptRecording;
-                rec.lang = 'en-US';
-                let latestTranscript = '';
-                rec.onresult = (ev) => {
-                  let text = '';
-                  for (let i = 0; i < ev.results.length; i++) {
-                    text += ev.results[i][0]?.transcript || '';
-                  }
-                  latestTranscript = text.trim();
-                  if (settings.showTranscriptRecording && latestTranscript) {
-                    setDraft(latestTranscript);
-                  }
-                };
-                rec.onerror = () => setIsRecordingVoice(false);
-                rec.onend = () => {
-                  setIsRecordingVoice(false);
-                  if (latestTranscript) {
-                    setDraft(latestTranscript);
-                    if (settings.autoSendRecording) {
-                      void handleSend(latestTranscript);
+                  <textarea
+                    ref={textareaRef}
+                    data-testid="ai-board-chat-input"
+                    rows={1}
+                    value={draft}
+                    onChange={(e) => {
+                      setDraft(e.target.value);
+                      setCaretPos(e.target.selectionStart ?? e.target.value.length);
+                      setPopoverIndex(0);
+                    }}
+                    onClick={(e) =>
+                      setCaretPos((e.target as HTMLTextAreaElement).selectionStart ?? draft.length)
                     }
-                  }
-                };
-                speechRecRef.current = rec;
-                setIsRecordingVoice(true);
-                rec.start();
-              } catch {
-                setIsRecordingVoice(false);
-              }
-            }}
-            className={`w-8 h-8 rounded-lg flex items-center justify-center border shrink-0 cursor-pointer transition-colors ${
-              isRecordingVoice
-                ? 'border-red-500 bg-red-500/20 text-red-400 animate-pulse'
-                : 'border-[var(--ab-border)] text-[var(--ab-muted)] hover:text-[var(--ab-text)]'
-            }`}
-          >
-            {isRecordingVoice ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-          </button>
+                    onKeyUp={(e) =>
+                      setCaretPos((e.target as HTMLTextAreaElement).selectionStart ?? draft.length)
+                    }
+                    onKeyDown={handleKeyDown}
+                    placeholder="Ask AI Agent... (@ link, / prompts)"
+                    className="flex-1 resize-none whitespace-pre-wrap break-words overflow-x-hidden bg-transparent text-base sm:text-sm leading-snug py-1.5 px-1 text-[#F3F4F6] placeholder:text-zinc-500 focus:outline-none min-w-0 max-h-[112px]"
+                  />
 
-          <textarea
-            ref={textareaRef}
-            data-testid="ai-board-chat-input"
-            rows={mobileFullScreen ? 1 : 2}
-            value={draft}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              setCaretPos(e.target.selectionStart ?? e.target.value.length);
-              setPopoverIndex(0);
-            }}
-            onClick={(e) =>
-              setCaretPos((e.target as HTMLTextAreaElement).selectionStart ?? draft.length)
-            }
-            onKeyUp={(e) =>
-              setCaretPos((e.target as HTMLTextAreaElement).selectionStart ?? draft.length)
-            }
-            onKeyDown={handleKeyDown}
-            placeholder="Ask AI Agent with wired sources... (/ prompts, @ sources)"
-            className="flex-1 resize-none whitespace-pre-wrap break-words overflow-x-hidden bg-transparent text-base sm:text-[13px] leading-snug text-[var(--ab-text)] placeholder:text-[var(--ab-muted)] focus:outline-none"
-          />
-          <button
-            type="button"
-            disabled={isSending || !draft.trim()}
-            onClick={() => void handleSend()}
-            aria-label="Send message to AI Agent"
-            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-white shrink-0 transition-opacity disabled:opacity-40 cursor-pointer active:scale-[0.97]"
-            style={{ backgroundColor: 'var(--ab-accent)' }}
-          >
-            {isSending ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <ArrowUp className="w-4 h-4" />
-            )}
-          </button>
-        </div>
-        )}
+                  <button
+                    type="button"
+                    title="Attach image or document"
+                    aria-label="Attach image to AI Agent"
+                    onClick={() => attachInputRef.current?.click()}
+                    className="min-h-[36px] min-w-[36px] rounded-lg inline-flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] shrink-0 cursor-pointer transition-colors"
+                  >
+                    <Paperclip className="w-4 h-4" />
+                  </button>
 
-        {/* Bottom Helper Line */}
-        <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5 text-[10px] font-mono text-[var(--ab-muted)]">
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                const next = draft ? `${draft} /` : '/';
-                setDraft(next);
-                setCaretPos(next.length);
-                textareaRef.current?.focus();
-              }}
-              className="inline-flex items-center gap-1 py-0.5 hover:text-[var(--ab-text)] cursor-pointer"
-            >
-              <Wand2 className="w-3 h-3" /> / Prompts
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const next = draft ? `${draft} @` : '@';
-                setDraft(next);
-                setCaretPos(next.length);
-                textareaRef.current?.focus();
-              }}
-              className="inline-flex items-center gap-1 py-0.5 hover:text-[var(--ab-text)] cursor-pointer"
-            >
-              <Sparkles className="w-3 h-3" /> @ Sources
-            </button>
-            {onCreateReadyPostFromChat && (
-              <button
-                type="button"
-                data-testid="chat-done-ready-post-btn"
-                title="Mark done and create a Ready Post card for Content Studio"
-                onClick={() => void handleSend('/done')}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer font-semibold"
-              >
-                <Check className="w-2.5 h-2.5" /> /done · Ready Post
-              </button>
-            )}
-            {settings.soundMoreHuman && (
-              <span className="text-emerald-400">Humanized</span>
-            )}
-          </div>
-          <span className="tabular-nums">
-            {resolvedContext.sources.length} active source{resolvedContext.sources.length === 1 ? '' : 's'}
-            {resolvedContext.pausedCount > 0 ? ` · ${resolvedContext.pausedCount} paused` : ''}
-          </span>
-        </div>
+                  <button
+                    type="button"
+                    data-testid="ai-board-chat-mic-btn"
+                    title={
+                      isRecordingVoice
+                        ? 'Listening... click to stop recording'
+                        : 'Speak prompt directly into AI Agent'
+                    }
+                    aria-label="Voice prompt dictation"
+                    onClick={() => {
+                      if (isRecordingVoice) {
+                        try {
+                          speechRecRef.current?.stop?.();
+                        } catch {
+                          // ignore
+                        }
+                        setIsRecordingVoice(false);
+                        return;
+                      }
+                      const win = window as unknown as {
+                        SpeechRecognition?: new () => {
+                          continuous: boolean;
+                          interimResults: boolean;
+                          lang: string;
+                          onresult:
+                            | ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void)
+                            | null;
+                          onerror: (() => void) | null;
+                          onend: (() => void) | null;
+                          start: () => void;
+                          stop: () => void;
+                        };
+                        webkitSpeechRecognition?: new () => {
+                          continuous: boolean;
+                          interimResults: boolean;
+                          lang: string;
+                          onresult:
+                            | ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void)
+                            | null;
+                          onerror: (() => void) | null;
+                          onend: (() => void) | null;
+                          start: () => void;
+                          stop: () => void;
+                        };
+                      };
+                      const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+                      if (!SpeechRec) {
+                        const samplePrompt =
+                          'Synthesize all my wired groups (My Business, My Voice, Hooks, New Video Ideas, Expert Brain, Inspiration) into a 45s cinematic script.';
+                        setDraft(samplePrompt);
+                        textareaRef.current?.focus();
+                        return;
+                      }
+                      try {
+                        const rec = new SpeechRec();
+                        rec.continuous = false;
+                        rec.interimResults = settings.showTranscriptRecording;
+                        rec.lang = 'en-US';
+                        let latestTranscript = '';
+                        rec.onresult = (ev) => {
+                          let text = '';
+                          for (let i = 0; i < ev.results.length; i++) {
+                            text += ev.results[i][0]?.transcript || '';
+                          }
+                          latestTranscript = text.trim();
+                          if (settings.showTranscriptRecording && latestTranscript) {
+                            setDraft(latestTranscript);
+                          }
+                        };
+                        rec.onerror = () => setIsRecordingVoice(false);
+                        rec.onend = () => {
+                          setIsRecordingVoice(false);
+                          if (latestTranscript) {
+                            setDraft(latestTranscript);
+                            if (settings.autoSendRecording) {
+                              void handleSend(latestTranscript);
+                            }
+                          }
+                        };
+                        speechRecRef.current = rec;
+                        setIsRecordingVoice(true);
+                        rec.start();
+                      } catch {
+                        setIsRecordingVoice(false);
+                      }
+                    }}
+                    className={`min-h-[36px] min-w-[36px] rounded-lg inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                      isRecordingVoice
+                        ? 'bg-red-500/20 text-red-400 animate-pulse'
+                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    {isRecordingVoice ? (
+                      <MicOff className="w-4 h-4" />
+                    ) : (
+                      <Mic className="w-4 h-4" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isSending || !draft.trim()}
+                    onClick={() => {
+                      setActivePopover(null);
+                      void handleSend();
+                    }}
+                    aria-label="Send message to AI Agent"
+                    className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center bg-[#F59E0B] text-[#0B0D10] hover:bg-[#F59E0B]/90 shrink-0 transition-opacity disabled:opacity-35 cursor-pointer active:scale-[0.97]"
+                  >
+                    {isSending ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <ArrowUp className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              )}
+            </>
+          );
+        })()}
       </div>
 
       {/* Bottom-right resize handle (desktop canvas only) */}

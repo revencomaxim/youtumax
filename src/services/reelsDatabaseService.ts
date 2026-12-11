@@ -56,7 +56,9 @@ import {
 } from '../utils/audioLibraryUtils.ts';
 import { extractAndUpsertAudioToSupabase } from './audioExtractorCore.ts';
 import {
+  computeReelNicheMatchScore,
   normalizeRadarSortOption,
+  normalizeVideoRadarFeedMode,
   sortSearchReels,
 } from '../utils/videoRadarStateUtils.ts';
 
@@ -78,7 +80,7 @@ export const MANUAL_SCOUT_COOLDOWN_MS = 12 * 60 * 60 * 1000; // 12 hours
 export const BOOTSTRAP_MIN_READY_REELS = 16;
 export const BOOTSTRAP_NICHE_SCOUT_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 export const BOOTSTRAP_PRECACHE_TOP_N = 6;
-export const BOOTSTRAP_AUTO_LINK_CREATORS_MAX = 5;
+export const BOOTSTRAP_AUTO_LINK_CREATORS_MAX = 0;
 export const REEL_BACKGROUND_REFRESH_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
 export const REEL_BACKGROUND_REFRESH_STALE_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const REEL_FREEZE_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -181,7 +183,10 @@ export interface UserRadarProfileRow {
 export interface OnboardingRadarAnalysisInput {
   niche?: string;
   niches?: string[];
+  secondaryNiches?: string[];
   customNiches?: string[];
+  contentFormats?: string[];
+  uniquePerspective?: string;
   occupationsSkills?: string[];
   businessModels?: string[];
   brandVoices?: string[];
@@ -230,8 +235,12 @@ export interface UserRadarStatusResult {
 export interface ReelsFeedQueryParams {
   userId?: string | null;
   tab?: ReelsFeedTab;
+  feedMode?: 'discover' | 'for_you';
   nicheKey?: string | null;
+  nicheKeywords?: string[];
+  allowProfileFallback?: boolean;
   includeAllNiches?: boolean;
+  excludeShortcodes?: string[];
   channels?: string[];
   minOutlier?: number;
   maxOutlier?: number;
@@ -1010,6 +1019,7 @@ export interface ParsedScrapeCreatorsProfile {
   fullName: string;
   avatarUrl: string;
   followersCount: number;
+  postsCount?: number;
   relatedAccounts: string[];
 }
 
@@ -1048,6 +1058,16 @@ export function parseScrapeCreatorsProfilePayload(
       user.followers_count ??
       user.followersCount ??
       edgeFollowedBy.count
+  );
+  const edgeTimeline =
+    user.edge_owner_to_timeline_media && typeof user.edge_owner_to_timeline_media === 'object'
+      ? (user.edge_owner_to_timeline_media as Record<string, unknown>)
+      : {};
+  const postsCount = toSafeCount(
+    user.media_count ??
+      user.posts_count ??
+      user.postsCount ??
+      edgeTimeline.count
   );
 
   // Extract related_accounts / edge_related_profiles / chaining_results for High-Reach Creator Snowballing
@@ -1107,6 +1127,7 @@ export function parseScrapeCreatorsProfilePayload(
     fullName,
     avatarUrl,
     followersCount,
+    postsCount,
     relatedAccounts,
   };
 }
@@ -3601,12 +3622,13 @@ export async function listUserTrackedHandles(
   userId: string,
   deps?: ReelsServiceDependencies
 ): Promise<string[]> {
-  if (!userId) return [];
+  const cleanUserId = String(userId || '').trim();
+  if (!cleanUserId) return [];
   const supabase = requireSupabase(deps);
   const { data, error } = await supabase
     .from('user_tracked_channels')
     .select('creator_handle')
-    .eq('user_id', userId);
+    .eq('user_id', cleanUserId);
   if (error) {
     console.warn('[ReelsUserTables] user_tracked_channels read skipped:', error.message);
     return [];
@@ -3625,12 +3647,13 @@ export async function listUserVaultShortcodes(
   deps?: ReelsServiceDependencies
 ): Promise<Map<string, string>> {
   const map = new Map<string, string>();
-  if (!userId) return map;
+  const cleanUserId = String(userId || '').trim();
+  if (!cleanUserId) return map;
   const supabase = requireSupabase(deps);
   const { data, error } = await supabase
     .from('user_vault_reels')
     .select('shortcode, saved_from')
-    .eq('user_id', userId);
+    .eq('user_id', cleanUserId);
   if (error) {
     console.warn('[ReelsUserTables] user_vault_reels read skipped:', error.message);
     return map;
@@ -3652,6 +3675,10 @@ export async function trackUserChannel(
   fromCache: boolean;
   creditsUsed: number;
 }> {
+  const cleanUserId = String(params.userId || '').trim();
+  if (!cleanUserId) {
+    throw new Error('Authentication required to track a creator.');
+  }
   const handle = normalizeInstagramHandle(params.handle);
   if (!handle) {
     throw new Error('Provide a valid Instagram handle.');
@@ -3659,19 +3686,17 @@ export async function trackUserChannel(
   const supabase = requireSupabase(deps);
   const syncResult = await syncCreatorChannel({ handle, force: params.force }, deps);
 
-  if (params.userId) {
-    const { error } = await supabase
-      .from('user_tracked_channels')
-      .upsert(
-        {
-          user_id: params.userId,
-          creator_handle: handle,
-        },
-        { onConflict: 'user_id,creator_handle' }
-      );
-    if (error) {
-      console.warn('[ReelsUserTables] user_tracked_channels upsert warning:', error.message);
-    }
+  const { error } = await supabase
+    .from('user_tracked_channels')
+    .upsert(
+      {
+        user_id: cleanUserId,
+        creator_handle: handle,
+      },
+      { onConflict: 'user_id,creator_handle' }
+    );
+  if (error) {
+    throw new Error(`Failed to persist tracked channel: ${error.message}`);
   }
 
   return {
@@ -3684,6 +3709,10 @@ export async function untrackUserChannel(
   params: { userId: string; handle: string },
   deps?: ReelsServiceDependencies
 ): Promise<{ handle: string; removed: boolean }> {
+  const cleanUserId = String(params.userId || '').trim();
+  if (!cleanUserId) {
+    throw new Error('Authentication required to untrack a creator.');
+  }
   const handle = normalizeInstagramHandle(params.handle);
   if (!handle) {
     throw new Error('Provide a valid Instagram handle.');
@@ -3692,7 +3721,7 @@ export async function untrackUserChannel(
   const { error } = await supabase
     .from('user_tracked_channels')
     .delete()
-    .eq('user_id', params.userId)
+    .eq('user_id', cleanUserId)
     .eq('creator_handle', handle);
   if (error) {
     throw new Error(`Failed to untrack channel: ${error.message}`);
@@ -5030,18 +5059,26 @@ export async function queryReelsFeed(
   unseen_remaining: number;
   creators: GlobalCreatorRow[];
   trackedHandles: string[];
+  tracked_count: number;
+  feed_mode: 'discover' | 'for_you';
+  niche_matched_count: number;
   backgroundRefreshedShortcodes: string[];
   backgroundRepairedThumbShortcodes: string[];
 }> {
   const supabase = requireSupabase(deps);
   const nowMs = (deps?.nowMs ?? Date.now)();
   const userId = (params.userId || '').trim();
+  const explicitFeedMode = params.feedMode
+    ? normalizeVideoRadarFeedMode(params.feedMode)
+    : undefined;
   const effectiveTab: ReelsFeedTab =
     params.tab === 'vault' || params.vaultOnly
       ? 'vault'
-      : params.tab === 'tracked'
+      : explicitFeedMode === 'for_you' || params.tab === 'tracked'
         ? 'tracked'
         : 'all';
+  const effectiveFeedMode: 'discover' | 'for_you' =
+    effectiveTab === 'tracked' ? 'for_you' : 'discover';
 
   const offset =
     typeof params.offset === 'number' && Number.isFinite(params.offset)
@@ -5063,18 +5100,27 @@ export async function queryReelsFeed(
 
   const userTrackedSet = new Set(userTrackedHandles);
 
-  // Resolve canonical niche_key + expanded sub-tags / saved generated_keywords from niche_sync_log
+  // Resolve canonical niche_key + expanded sub-tags / saved generated_keywords / Creator DNA keywords
   const explicitNicheKey = normalizeNicheKey(params.nicheKey);
+  const explicitNicheKeywords = Array.isArray(params.nicheKeywords)
+    ? params.nicheKeywords
+        .filter((k): k is string => typeof k === 'string' && k.trim().length >= 2)
+        .map((k) => k.trim().slice(0, 60))
+        .slice(0, 16)
+    : [];
   const usingProfilePersonalization =
     !explicitNicheKey &&
     effectiveTab === 'all' &&
     params.includeAllNiches !== true &&
-    Boolean(userRadarProfile?.niche_key);
+    Boolean(userRadarProfile?.niche_key || explicitNicheKeywords.length > 0);
   const canonicalNicheKey =
-    explicitNicheKey || (usingProfilePersonalization ? userRadarProfile?.niche_key || '' : '');
-  const profileInterestTags = usingProfilePersonalization
-    ? normalizeInterestTagsList(userRadarProfile?.interest_tags)
-    : [];
+    effectiveTab === 'all' && params.includeAllNiches !== true
+      ? explicitNicheKey || (userRadarProfile?.niche_key ? normalizeNicheKey(userRadarProfile.niche_key) : '')
+      : '';
+  const profileInterestTags =
+    effectiveTab === 'all' && params.includeAllNiches !== true
+      ? normalizeInterestTagsList(userRadarProfile?.interest_tags)
+      : [];
 
   let nicheMatchTags: string[] = [];
   let nicheFallbackKeywords: string[] = [];
@@ -5099,25 +5145,37 @@ export async function queryReelsFeed(
     nicheMatchTags = buildExpandedRadarMatchTags(canonicalNicheKey, [
       ...profileInterestTags,
       ...logSubTags,
+      ...explicitNicheKeywords.map((kw) => normalizeNicheKey(kw)).filter(Boolean),
     ]);
+  } else if (explicitNicheKeywords.length > 0 && effectiveTab === 'all' && params.includeAllNiches !== true) {
+    nicheMatchTags = explicitNicheKeywords.map((kw) => normalizeNicheKey(kw)).filter(Boolean);
   }
 
-  // Fetch creators list (annotate with is_tracked and display_name)
-  const { data: creatorsData } = await supabase
-    .from('global_creators')
-    .select('*')
-    .order('last_synced_at', { ascending: false, nullsFirst: false })
-    .limit(100);
+  const combinedNicheKeywords = Array.from(
+    new Set(
+      [
+        ...explicitNicheKeywords,
+        ...nicheFallbackKeywords,
+        ...profileInterestTags.map((t) => t.replace(/_/g, ' ')),
+        ...(userRadarProfile?.niche_label && !explicitNicheKey ? [userRadarProfile.niche_label] : []),
+      ]
+        .map((k) => String(k || '').trim())
+        .filter((k) => k.length >= 2)
+    )
+  ).slice(0, 28);
 
-  const creators: GlobalCreatorRow[] = ((creatorsData || []) as GlobalCreatorRow[]).map((c) => ({
-    ...c,
-    display_name: c.display_name || c.full_name || c.handle,
-    full_name: c.full_name || c.display_name || c.handle,
-    is_tracked: userTrackedSet.has(c.handle.toLowerCase()),
-  }));
+  const excludeShortcodesSet = new Set(
+    Array.isArray(params.excludeShortcodes)
+      ? params.excludeShortcodes
+          .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+          .map((c) => c.trim().slice(0, 48))
+          .slice(0, 500)
+      : []
+  );
 
-  // Early short-circuits if user has 0 tracked channels or 0 vault saves on those scoped tabs
-  if (effectiveTab === 'tracked' && userId && userTrackedHandles.length === 0) {
+  // Early short-circuit on `tracked` / `for_you` mode whenever user is unauthenticated OR has 0 tracked channels.
+  // Never fall through to global reels or leak global creators into For You / Tracked Channels.
+  if (effectiveTab === 'tracked' && (!userId || userTrackedHandles.length === 0)) {
     return {
       reels: [],
       totalMatchingCount: 0,
@@ -5127,12 +5185,43 @@ export async function queryReelsFeed(
       has_more_local: false,
       nextOffset: 0,
       unseen_remaining: 0,
-      creators,
+      creators: [],
       trackedHandles: [],
+      tracked_count: 0,
+      feed_mode: 'for_you',
+      niche_matched_count: 0,
       backgroundRefreshedShortcodes: [],
       backgroundRepairedThumbShortcodes: [],
     };
   }
+
+  // Fetch creators list (annotate strictly with current user's `is_tracked` flag).
+  // On `tracked` tab, scope creators strictly to `userTrackedHandles` so untracked global creators never leak.
+  const creatorsQuery =
+    effectiveTab === 'tracked'
+      ? supabase
+          .from('global_creators')
+          .select('*')
+          .in('handle', userTrackedHandles)
+          .order('last_synced_at', { ascending: false, nullsFirst: false })
+          .limit(100)
+      : supabase
+          .from('global_creators')
+          .select('*')
+          .order('last_synced_at', { ascending: false, nullsFirst: false })
+          .limit(100);
+
+  const { data: creatorsData } = await creatorsQuery;
+
+  const creators: GlobalCreatorRow[] = ((creatorsData || []) as GlobalCreatorRow[]).map((c) => {
+    const normalizedHandle = normalizeInstagramHandle(c.handle);
+    return {
+      ...c,
+      display_name: c.display_name || c.full_name || c.handle,
+      full_name: c.full_name || c.display_name || c.handle,
+      is_tracked: Boolean(userId) && userTrackedSet.has(normalizedHandle),
+    };
+  });
 
   const vaultShortcodes = Array.from(userVaultMap.keys());
   if (effectiveTab === 'vault' && userId && vaultShortcodes.length === 0) {
@@ -5155,6 +5244,9 @@ export async function queryReelsFeed(
         unseen_remaining: 0,
         creators,
         trackedHandles: userTrackedHandles,
+        tracked_count: userTrackedHandles.length,
+        feed_mode: effectiveFeedMode,
+        niche_matched_count: 0,
         backgroundRefreshedShortcodes: [],
         backgroundRepairedThumbShortcodes: [],
       };
@@ -5309,50 +5401,75 @@ export async function queryReelsFeed(
       };
     });
 
-  // Apply canonical niche_key matching against [niche_key, ...expandedSubTags] + saved generated_keywords
-  if (canonicalNicheKey && effectiveTab !== 'vault') {
-    const tagSet = new Set(nicheMatchTags.map((t) => t.toLowerCase()));
-    const kwLower = nicheFallbackKeywords
-      .map((k) => k.trim().toLowerCase())
-      .filter((k) => k.length >= 2);
-    const labelWords = canonicalNicheKey.split('_').filter((w) => w.length >= 3);
+  // Exclude explicitly excluded session shortcodes (e.g. Discover fresh pagination / shuffle)
+  if (excludeShortcodesSet.size > 0 && effectiveTab !== 'vault') {
+    reels = reels.filter((r) => !excludeShortcodesSet.has(r.shortcode));
+  }
 
-    const matched = reels.filter((r) => {
-      const reelTags = Array.isArray(r.niche_tags)
-        ? r.niche_tags.map((t) => String(t).toLowerCase())
-        : [];
-      if (reelTags.some((t) => tagSet.has(t))) return true;
+  // Resolve per-user impressions before niche/feed ranking so Discover stays strictly unseen-first
+  let impressionsByShortcode = new Map<string, ReelImpressionRecord>();
+  if (effectiveTab !== 'vault' && userId) {
+    impressionsByShortcode = await listUserReelImpressions(
+      supabase,
+      userId,
+      reels.map((r) => r.shortcode)
+    );
+    // Permanently exclude user-skipped Reels across all modes & sorts
+    if (impressionsByShortcode.size > 0) {
+      reels = reels.filter((r) => impressionsByShortcode.get(r.shortcode)?.interaction !== 'skipped');
+    }
+  }
 
-      const reelKeywords = Array.isArray(r.trend_keywords)
-        ? r.trend_keywords.map((k) => String(k).toLowerCase())
-        : [];
-      if (kwLower.some((kw) => reelKeywords.some((rk) => rk.includes(kw) || kw.includes(rk)))) {
-        return true;
-      }
+  const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
+  const isUnseenReel = (reel: GlobalReelRow): boolean => {
+    const imp = impressionsByShortcode.get(reel.shortcode);
+    if (!imp) return true;
+    const lastMs = Date.parse(imp.last_seen_at);
+    return !Number.isFinite(lastMs) || nowMs - lastMs > FOURTEEN_DAYS_MS;
+  };
 
-      const haystack = `${r.title || ''} ${r.caption || ''}`.toLowerCase();
-      if (kwLower.some((kw) => haystack.includes(kw))) return true;
-      if (labelWords.length > 0 && labelWords.every((w) => haystack.includes(w))) return true;
-      return false;
-    });
+  // In explicit `feedMode === 'discover'`, exclude recently seen Reels whenever unseen Reels exist
+  if (explicitFeedMode === 'discover' && effectiveTab === 'all' && impressionsByShortcode.size > 0) {
+    const strictlyUnseen = reels.filter(isUnseenReel);
+    if (strictlyUnseen.length > 0) {
+      reels = strictlyUnseen;
+    }
+  }
 
-    // For implicit profile personalization on `all`, fall back to general library if 0 niche-tagged reels exist yet
-    if (matched.length > 0 || !usingProfilePersonalization) {
+  // Apply niche prioritization (strictly putting niche + custom-niche matches FIRST in Discover)
+  const hasActiveNicheCriteria =
+    effectiveTab === 'all' &&
+    params.includeAllNiches !== true &&
+    (Boolean(canonicalNicheKey) || combinedNicheKeywords.length > 0);
+  let nicheMatchedCount = 0;
+
+  if (hasActiveNicheCriteria) {
+    const scored = reels.map((reel) => ({
+      reel,
+      nicheScore: computeReelNicheMatchScore(reel, {
+        canonicalNicheKey,
+        nicheMatchTags,
+        nicheKeywords: combinedNicheKeywords,
+      }),
+    }));
+
+    const matched = scored
+      .filter((entry) => entry.nicheScore > 0)
+      .sort((a, b) => b.nicheScore - a.nicheScore)
+      .map((entry) => entry.reel);
+    nicheMatchedCount = matched.length;
+
+    // Never dump generic off-niche global defaults ahead of matched niche Reels.
+    // For implicit profile personalization (or explicit profile fallback), only fall back to
+    // general library if 0 niche-matched Reels exist yet in Supabase.
+    if (matched.length > 0 || (!usingProfilePersonalization && params.allowProfileFallback !== true)) {
       reels = matched;
     }
   }
 
-  let unseenRemaining = reels.length;
+  let unseenRemaining = reels.filter(isUnseenReel).length;
 
   if (effectiveTab !== 'vault') {
-    const impressionsByShortcode = userId
-      ? await listUserReelImpressions(
-          supabase,
-          userId,
-          reels.map((r) => r.shortcode)
-        )
-      : new Map<string, ReelImpressionRecord>();
-
     if (params.sortBy === 'fresh_mix') {
       const freshMixResult = buildFreshMixOrder({
         reels,
@@ -5362,19 +5479,13 @@ export async function queryReelsFeed(
       });
       reels = freshMixResult.orderedReels;
       unseenRemaining = freshMixResult.unseenRemaining;
-    } else if (impressionsByShortcode.size > 0) {
-      // Respect permanent Skip/Hide even on non-Fresh-Mix sorts
-      reels = reels.filter((r) => impressionsByShortcode.get(r.shortcode)?.interaction !== 'skipped');
-      unseenRemaining = reels.filter((r) => {
-        const imp = impressionsByShortcode.get(r.shortcode);
-        if (!imp) return true;
-        const lastMs = Date.parse(imp.last_seen_at);
-        return !Number.isFinite(lastMs) || nowMs - lastMs > 14 * 24 * 60 * 60 * 1000;
-      }).length;
+    } else if (params.sortBy) {
+      reels = sortSearchReels({
+        reels,
+        sort: params.sortBy,
+      });
     }
-  }
-
-  if (params.sortBy && params.sortBy !== 'fresh_mix') {
+  } else if (params.sortBy && params.sortBy !== 'fresh_mix') {
     reels = sortSearchReels({
       reels,
       sort: params.sortBy,
@@ -5387,26 +5498,32 @@ export async function queryReelsFeed(
   const hasMoreInDb = nextOffset < totalMatchingCount;
 
   // Non-blocking, credit-capped unseen pool rotation ONLY when explicitly opted-in by HTTP GET /api/reels/feed
+  const needsNicheRotation =
+    (unseenRemaining < 12 || (hasActiveNicheCriteria && nicheMatchedCount < 8)) &&
+    effectiveTab === 'all';
   if (
     params.allowBackgroundUnseenRotation === true &&
     !deps?.skipBackgroundWorkers &&
     params.sortBy === 'fresh_mix' &&
-    effectiveTab === 'all' &&
-    unseenRemaining < 12 &&
+    needsNicheRotation &&
     getScrapeCreatorsApiKey(deps?.env ?? process.env)
   ) {
-    const rotationKey = canonicalNicheKey || 'global_discovery';
+    const rotationKey =
+      canonicalNicheKey ||
+      normalizeNicheKey(combinedNicheKeywords[0] || '') ||
+      'global_discovery';
     const lastTriggered = recentUnseenRotationTriggers.get(rotationKey) || 0;
     if (nowMs - lastTriggered > 5 * 60 * 1000 && !inFlightBootstraps.has(rotationKey)) {
       recentUnseenRotationTriggers.set(rotationKey, nowMs);
       const effectiveLabel =
+        combinedNicheKeywords[0] ||
         userRadarProfile?.niche_label ||
         (canonicalNicheKey ? canonicalNicheKey.replace(/_/g, ' ') : 'viral reels');
       void runHighViewNicheDiscoveryBatch(
         {
           nicheLabel: effectiveLabel,
-          nicheKey: canonicalNicheKey || 'viral_reels',
-          interestTags: userRadarProfile?.interest_tags || [],
+          nicheKey: canonicalNicheKey || normalizeNicheKey(effectiveLabel) || 'viral_reels',
+          interestTags: combinedNicheKeywords.slice(0, 6),
           minViews: effectiveDiscoveryMinViews,
           maxApiCalls: 3,
           targetFillReels: 12,
@@ -5434,6 +5551,9 @@ export async function queryReelsFeed(
     unseen_remaining: unseenRemaining,
     creators,
     trackedHandles: userTrackedHandles,
+    tracked_count: userTrackedHandles.length,
+    feed_mode: effectiveFeedMode,
+    niche_matched_count: nicheMatchedCount,
     backgroundRefreshedShortcodes: [],
     backgroundRepairedThumbShortcodes: [],
   };
@@ -5514,6 +5634,7 @@ export async function listTrackedCreators(
   userId?: string | null,
   deps?: ReelsServiceDependencies
 ): Promise<GlobalCreatorRow[]> {
+  const cleanUserId = String(userId || '').trim();
   const supabase = requireSupabase(deps);
   const [creatorsRes, trackedHandles] = await Promise.all([
     supabase
@@ -5521,7 +5642,7 @@ export async function listTrackedCreators(
       .select('*')
       .order('last_synced_at', { ascending: false, nullsFirst: false })
       .limit(100),
-    userId ? listUserTrackedHandles(userId, deps) : Promise.resolve([]),
+    cleanUserId ? listUserTrackedHandles(cleanUserId, deps) : Promise.resolve([]),
   ]);
   if (creatorsRes.error) {
     throw new Error(`Failed to list tracked creators: ${creatorsRes.error.message}`);
@@ -5531,7 +5652,7 @@ export async function listTrackedCreators(
     ...c,
     display_name: c.display_name || c.full_name || c.handle,
     full_name: c.full_name || c.display_name || c.handle,
-    is_tracked: trackedSet.has(c.handle.toLowerCase()),
+    is_tracked: Boolean(cleanUserId) && trackedSet.has(normalizeInstagramHandle(c.handle)),
   }));
 }
 
@@ -6315,6 +6436,8 @@ function buildDeterministicOnboardingRadarProfile(
   const rawTagSources = [
     ...(Array.isArray(input.customNiches) ? input.customNiches : []),
     ...(Array.isArray(input.niches) ? input.niches : []),
+    ...(Array.isArray(input.secondaryNiches) ? input.secondaryNiches : []),
+    ...(Array.isArray(input.contentFormats) ? input.contentFormats.slice(0, 3) : []),
     ...(Array.isArray(input.occupationsSkills) ? input.occupationsSkills : []),
     ...(Array.isArray(input.businessModels) ? input.businessModels : []),
     ...niche_label.split(/[,/&+]+/),
@@ -6403,8 +6526,11 @@ export async function analyzeOnboardingRadarProfile(
 
     const summaryPayload = {
       niche: input.niche || '',
-      niches: (input.niches || []).slice(0, 6),
-      customNiches: (input.customNiches || []).slice(0, 6),
+      niches: (input.niches || []).slice(0, 10),
+      secondaryNiches: (input.secondaryNiches || []).slice(0, 8),
+      customNiches: (input.customNiches || []).slice(0, 12),
+      contentFormats: (input.contentFormats || []).slice(0, 6),
+      uniquePerspective: (input.uniquePerspective || '').slice(0, 280),
       occupationsSkills: (input.occupationsSkills || []).slice(0, 6),
       businessModels: (input.businessModels || []).slice(0, 4),
       brandVoices: (input.brandVoices || []).slice(0, 5),
@@ -6809,67 +6935,9 @@ async function queryMatchingReadyReelsInDb(
   });
 }
 
-async function autoLinkTopNicheCreatorsIfZeroTracked(
-  supabase: SupabaseClient,
-  userId: string,
-  nicheKey: string,
-  interestTags: readonly string[],
-  matchedReels: readonly GlobalReelRow[],
-  deps?: ReelsServiceDependencies
-): Promise<number> {
-  if (!userId) return 0;
-  const existingTracked = await listUserTrackedHandles(userId, deps);
-  if (existingTracked.length > 0) return 0;
-
-  const matchTagSet = new Set(buildExpandedRadarMatchTags(nicheKey, interestTags));
-  const { data: creatorsRaw } = await supabase
-    .from('global_creators')
-    .select('*')
-    .order('median_views', { ascending: false, nullsFirst: false })
-    .limit(200);
-
-  const allCreators = (creatorsRaw || []) as GlobalCreatorRow[];
-  const taggedCreators = allCreators.filter((c) => {
-    const tags = Array.isArray(c.niche_tags)
-      ? c.niche_tags.map((t) => String(t || '').trim().toLowerCase())
-      : [];
-    return tags.some((t) => matchTagSet.has(t));
-  });
-
-  const handlesToLink: string[] = [];
-  const seen = new Set<string>();
-  const addHandle = (raw: string | null | undefined) => {
-    const h = normalizeInstagramHandle(raw);
-    if (!h || h === 'unknown' || seen.has(h)) return;
-    seen.add(h);
-    handlesToLink.push(h);
-  };
-
-  for (const c of taggedCreators) {
-    addHandle(c.handle);
-    if (handlesToLink.length >= BOOTSTRAP_AUTO_LINK_CREATORS_MAX) break;
-  }
-
-  if (handlesToLink.length < BOOTSTRAP_AUTO_LINK_CREATORS_MAX) {
-    for (const r of matchedReels) {
-      addHandle(r.creator_handle);
-      if (handlesToLink.length >= BOOTSTRAP_AUTO_LINK_CREATORS_MAX) break;
-    }
-  }
-
-  let linked = 0;
-  for (const handle of handlesToLink) {
-    const { error } = await supabase.from('user_tracked_channels').upsert(
-      {
-        user_id: userId,
-        creator_handle: handle,
-      },
-      { onConflict: 'user_id,creator_handle' }
-    );
-    if (!error) linked += 1;
-  }
-  return linked;
-}
+// Intentional no-op: creators are NEVER auto-tracked during onboarding or VideoRadar bootstrap.
+// A creator is only ever persisted to `public.user_tracked_channels` when the signed-in user
+// explicitly clicks `+ Track` or `+ Track Channel`.
 
 async function preCacheTopOutlierVideos(
   reels: readonly GlobalReelRow[],
@@ -6950,14 +7018,7 @@ export async function bootstrapUserVideoRadar(
   // Step A — Shared Supabase Database First (0 Credits Whenever Possible)
   const matchingDbReels = await queryMatchingReadyReelsInDb(supabase, nicheKey, interestTags, deps);
   if (matchingDbReels.length >= BOOTSTRAP_MIN_READY_REELS) {
-    const linkedCreatorsCount = await autoLinkTopNicheCreatorsIfZeroTracked(
-      supabase,
-      userId,
-      nicheKey,
-      interestTags,
-      matchingDbReels,
-      deps
-    );
+    const linkedCreatorsCount = 0;
     if (userId) {
       await upsertUserRadarProfile(
         {
@@ -6996,14 +7057,7 @@ export async function bootstrapUserVideoRadar(
     Number.isFinite(lastScoutMs) && nowMs - lastScoutMs < BOOTSTRAP_NICHE_SCOUT_COOLDOWN_MS;
 
   if (scoutedWithin7Days) {
-    const linkedCreatorsCount = await autoLinkTopNicheCreatorsIfZeroTracked(
-      supabase,
-      userId,
-      nicheKey,
-      interestTags,
-      matchingDbReels,
-      deps
-    );
+    const linkedCreatorsCount = 0;
     if (userId) {
       await upsertUserRadarProfile(
         {
@@ -7060,14 +7114,7 @@ export async function bootstrapUserVideoRadar(
     const finishIso = new Date((deps?.nowMs ?? Date.now)()).toISOString();
     const freshMatched = await queryMatchingReadyReelsInDb(supabase, nicheKey, interestTags, deps);
     const effectiveCount = Math.max(freshMatched.length, seedOutcome.count);
-    const linkedCreatorsCount = await autoLinkTopNicheCreatorsIfZeroTracked(
-      supabase,
-      userId,
-      nicheKey,
-      interestTags,
-      freshMatched,
-      deps
-    );
+    const linkedCreatorsCount = 0;
 
     const finalStatus: RadarProfileStatus =
       seedOutcome.error && effectiveCount === 0 ? 'error' : 'ready';
@@ -8406,6 +8453,115 @@ export async function previewCreatorReels(
     fromCache: false,
     creditsUsed: 1,
     telemetry: getScrapeCreatorsTelemetrySnapshot(),
+  };
+}
+
+export interface ScrapeCreatorsInstagramProfileSnapshot {
+  username: string;
+  fullName: string;
+  profileUrl: string;
+  profilePicUrl: string;
+  followersCount: number;
+  postsCount: number;
+  recentPosts: Array<{
+    shortcode: string;
+    url: string;
+    title: string;
+    caption: string;
+    thumbSourceUrl: string;
+    videoSourceUrl: string;
+    views: number | null;
+    likes: number;
+    comments: number;
+    takenAt: number;
+    publishedLabel: string;
+  }>;
+}
+
+/**
+ * Lightweight live profile + recent Reels sync via ScrapeCreators (`SCRAPECREATORS_API_KEY`).
+ * Runs `/v1/instagram/profile` and `/v1/instagram/user/reels?require_play_counts=true`
+ * in parallel without heavy R2 mirroring loops so login/refresh syncs complete quickly.
+ */
+export async function fetchInstagramProfileViaScrapeCreators(
+  rawHandleOrUrl: string,
+  deps?: ReelsServiceDependencies
+): Promise<ScrapeCreatorsInstagramProfileSnapshot | null> {
+  const apiKey = getScrapeCreatorsApiKey(deps?.env);
+  if (!apiKey) return null;
+  const handle = normalizeInstagramHandle(rawHandleOrUrl);
+  if (!handle) return null;
+
+  const [profileRes, reelsRes] = await Promise.allSettled([
+    fetchScrapeCreatorsJson(`/v1/instagram/profile?handle=${encodeURIComponent(handle)}`, deps),
+    fetchScrapeCreatorsJson(
+      `/v1/instagram/user/reels?handle=${encodeURIComponent(handle)}&require_play_counts=true`,
+      deps
+    ),
+  ]);
+
+  const parsedProfile =
+    profileRes.status === 'fulfilled'
+      ? parseScrapeCreatorsProfilePayload(profileRes.value, handle)
+      : null;
+  const parsedReels =
+    reelsRes.status === 'fulfilled'
+      ? parseScrapeCreatorsUserReelsPayload(reelsRes.value, handle).slice(0, 30)
+      : [];
+
+  if (!parsedProfile && parsedReels.length === 0) {
+    return null;
+  }
+
+  const nowMs = Date.now();
+  const recentPosts = parsedReels.map((item) => {
+    rememberEphemeralMediaUrls(
+      item.shortcode,
+      { videoUrl: item.videoSourceUrl, thumbUrl: item.thumbSourceUrl },
+      nowMs
+    );
+    const postedMs = item.postedAt ? Date.parse(item.postedAt) : NaN;
+    const takenAt = Number.isFinite(postedMs) && postedMs > 0 ? Math.floor(postedMs / 1000) : 0;
+    const publishedLabel = takenAt > 0
+      ? new Date(takenAt * 1000).toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        })
+      : '';
+    return {
+      shortcode: item.shortcode,
+      url: item.permalink,
+      title: item.title,
+      caption: item.caption,
+      thumbSourceUrl: item.thumbSourceUrl,
+      videoSourceUrl: item.videoSourceUrl,
+      views: typeof item.views === 'number' && item.views > 0 ? Math.round(item.views) : null,
+      likes: item.likes || 0,
+      comments: item.comments || 0,
+      takenAt,
+      publishedLabel,
+    };
+  });
+
+  const resolvedUsername = parsedProfile?.handle || handle;
+  const fullName =
+    parsedProfile?.fullName ||
+    parsedReels[0]?.creatorFullName ||
+    resolvedUsername;
+  const profilePicUrl =
+    parsedProfile?.avatarUrl ||
+    parsedReels[0]?.creatorAvatarUrl ||
+    '';
+
+  return {
+    username: resolvedUsername,
+    fullName,
+    profileUrl: `https://www.instagram.com/${resolvedUsername}/`,
+    profilePicUrl,
+    followersCount: parsedProfile?.followersCount || 0,
+    postsCount: parsedProfile?.postsCount || recentPosts.length,
+    recentPosts,
   };
 }
 

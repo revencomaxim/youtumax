@@ -716,4 +716,124 @@ describe('Passive audio harvesting & Audio Library endpoints', () => {
     assert.equal(reelsResult.reels.length, 1);
     assert.equal(reelsResult.reels[0].shortcode, 'AUD_REEL_1');
   });
+
+  it('queryAudioLibrary ranks Trending, Most Used, Newest, and For Your DNA accurately using metrics and linked Reel metadata', async () => {
+    const nowMs = Date.parse('2026-12-11T12:00:00.000Z');
+    const initialTracks: GlobalAudioTrackRow[] = [
+      makeMockAudioTrack({
+        audio_id: 'tr_low_orig',
+        title: 'Original audio',
+        artist: '@low_user',
+        is_original: true,
+        is_trending: true,
+        usage_count: 24,
+        avg_reel_views: 1_800,
+        created_at: '2026-12-09T00:00:00.000Z',
+        last_refreshed_at: '2026-12-11T10:00:00.000Z',
+      }),
+      makeMockAudioTrack({
+        audio_id: 'tr_viral_general',
+        title: 'Neon City Drive',
+        artist: 'Pulse',
+        is_original: false,
+        is_trending: false,
+        usage_count: 4,
+        avg_reel_views: 210_000,
+        created_at: '2026-12-08T00:00:00.000Z',
+        last_refreshed_at: '2026-12-08T00:00:00.000Z',
+      }),
+      makeMockAudioTrack({
+        audio_id: 'tr_cinema_dna',
+        title: 'Velvet Horizon',
+        artist: 'Aether',
+        is_original: false,
+        is_trending: false,
+        usage_count: 6,
+        avg_reel_views: 68_000,
+        search_tags: ['storytelling'],
+        created_at: '2026-12-11T09:00:00.000Z',
+        last_refreshed_at: '2026-12-11T09:00:00.000Z',
+      }),
+    ];
+
+    const linkedReels: GlobalReelRow[] = [
+      {
+        shortcode: 'FILM_R1',
+        permalink: 'https://www.instagram.com/reel/FILM_R1/',
+        creator_handle: 'director_alex',
+        title: 'Cinematic filmmaking color grading breakdown',
+        caption: 'How I shoot moody b-roll sequences for storytelling reels',
+        thumb_r2_url: null,
+        video_r2_url: null,
+        video_cached: false,
+        views: 110_000,
+        likes: 6_200,
+        comments: 140,
+        engagement_rate: 5.76,
+        outlier_score: 4.2,
+        outlier_basis: 'niche',
+        source_type: 'niche_trend',
+        posted_at: '2026-12-10T00:00:00.000Z',
+        last_stats_refresh_at: '2026-12-10T00:00:00.000Z',
+        search_tags: ['filmmaking', 'cinematic'],
+        audio_id: 'tr_cinema_dna',
+      },
+    ];
+
+    const { supabase } = createAudioLibraryMockSupabase({
+      tracks: initialTracks,
+      reels: linkedReels,
+    });
+
+    // 1) Trending: high-view viral tracks beat low-view Original audio (even with 24 uses + is_trending)
+    const trendingRes = await queryAudioLibrary(
+      { userId: 'u1', sort: 'trending' },
+      { supabase, nowMs: () => nowMs }
+    );
+    assert.deepEqual(
+      trendingRes.tracks.map((t) => t.audio_id),
+      ['tr_viral_general', 'tr_cinema_dna', 'tr_low_orig']
+    );
+
+    // 2) Most Used: strict usage_count DESC
+    const mostUsedRes = await queryAudioLibrary(
+      { userId: 'u1', sort: 'most_used' },
+      { supabase, nowMs: () => nowMs }
+    );
+    assert.deepEqual(
+      mostUsedRes.tracks.map((t) => t.audio_id),
+      ['tr_low_orig', 'tr_cinema_dna', 'tr_viral_general']
+    );
+
+    // 3) Newest: strict created_at DESC (ignores newer last_refreshed_at on tr_low_orig)
+    const newestRes = await queryAudioLibrary(
+      { userId: 'u1', sort: 'newest' },
+      { supabase, nowMs: () => nowMs }
+    );
+    assert.deepEqual(
+      newestRes.tracks.map((t) => t.audio_id),
+      ['tr_cinema_dna', 'tr_low_orig', 'tr_viral_general']
+    );
+
+    // 4) For Your DNA: ranks DNA-matched track first with dna_match=true and leaves non-matches without fake badges
+    const dnaRes = await queryAudioLibrary(
+      {
+        userId: 'u1',
+        sort: 'for_your_dna',
+        dnaContext: {
+          niche: 'Filmmaking',
+          tone: 'Cinematic moody storytelling',
+          pillars: ['Color Grading', 'B-Roll'],
+        },
+      },
+      { supabase, nowMs: () => nowMs }
+    );
+    assert.equal(dnaRes.sort, 'for_your_dna');
+    assert.equal(dnaRes.tracks[0].audio_id, 'tr_cinema_dna');
+    assert.equal(dnaRes.tracks[0].dna_match, true);
+    assert.ok((dnaRes.tracks[0].dna_match_reasons?.length ?? 0) >= 1);
+    assert.equal(dnaRes.tracks[1].audio_id, 'tr_viral_general');
+    assert.equal(dnaRes.tracks[1].dna_match, false);
+  });
 });
+

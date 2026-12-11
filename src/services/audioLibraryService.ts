@@ -22,11 +22,13 @@ import {
 import {
   extractAudioFromRawReel,
   extractRawItemsFromScrapeCreatorsPayload,
+  hasCreatorDnaAudioSignals,
   normalizeAudioSortMode,
   parseInstagramAudioOrReelInput,
   sanitizeAudioId,
   sortAudioTracks,
   type AudioLibrarySortMode,
+  type CreatorDnaAudioContext,
   type GlobalAudioTrackRow,
 } from '../utils/audioLibraryUtils.ts';
 import { extractAndUpsertAudioToSupabase } from './audioExtractorCore.ts';
@@ -41,6 +43,7 @@ export interface QueryAudioLibraryParams {
   sort?: string;
   limit?: number;
   offset?: number;
+  dnaContext?: CreatorDnaAudioContext | null;
 }
 
 export interface QueryAudioLibraryResult {
@@ -240,7 +243,7 @@ async function queryGlobalAudioCandidates(
     totalCached = 0;
   }
 
-  const buildBaseQuery = (withPostgrestOr: boolean) => {
+  const buildBaseQuery = (withPostgrestOr: boolean, fallbackNewestOrder = false) => {
     let query = supabase.from('global_audio_tracks').select('*');
 
     if (opts.sort === 'saved' && opts.savedIds) {
@@ -260,33 +263,41 @@ async function queryGlobalAudioCandidates(
     }
 
     if (opts.sort === 'newest') {
-      query = query
-        .order('last_refreshed_at', { ascending: false, nullsFirst: false })
-        .order('updated_at', { ascending: false, nullsFirst: false });
+      if (fallbackNewestOrder) {
+        query = query
+          .order('last_refreshed_at', { ascending: false, nullsFirst: false })
+          .order('updated_at', { ascending: false, nullsFirst: false });
+      } else {
+        query = query
+          .order('created_at', { ascending: false, nullsFirst: false })
+          .order('avg_reel_views', { ascending: false, nullsFirst: false });
+      }
     } else if (opts.sort === 'most_used') {
       query = query
         .order('usage_count', { ascending: false })
         .order('avg_reel_views', { ascending: false, nullsFirst: false });
     } else {
+      // For 'trending', 'for_your_dna', and 'saved': fetch highest-view tracks first so viral tracks
+      // are never truncated out before velocity & Creator DNA scoring.
       query = query
-        .order('is_trending', { ascending: false })
-        .order('usage_count', { ascending: false })
-        .order('avg_reel_views', { ascending: false, nullsFirst: false });
+        .order('avg_reel_views', { ascending: false, nullsFirst: false })
+        .order('usage_count', { ascending: false });
     }
 
-    return query.limit(Math.min(Math.max(opts.limit, 100), 500));
+    const candidateFloor = opts.sort === 'trending' || opts.sort === 'for_your_dna' ? 250 : 120;
+    return query.limit(Math.min(Math.max(opts.limit, candidateFloor), 500));
   };
 
   let rawRows: GlobalAudioTrackRow[] = [];
-  const primaryQuery = buildBaseQuery(true);
+  const primaryQuery = buildBaseQuery(true, false);
   if (!primaryQuery) {
     return { rows: [], totalCached };
   }
 
   const { data, error } = await primaryQuery;
   if (error) {
-    // Graceful fallback if PostgREST rejects a complex .or() filter (e.g. missing search_tags col)
-    const fallbackQuery = buildBaseQuery(false);
+    // Graceful fallback if PostgREST rejects a complex .or() filter or missing created_at col
+    const fallbackQuery = buildBaseQuery(false, opts.sort === 'newest');
     if (!fallbackQuery) return { rows: [], totalCached };
     const fallbackRes = await fallbackQuery;
     if (fallbackRes.error) {
@@ -307,6 +318,72 @@ async function queryGlobalAudioCandidates(
   }
 
   return { rows: filtered, totalCached };
+}
+
+async function fetchLinkedReelSignalsForAudio(
+  supabase: SupabaseClient,
+  audioIds: readonly string[]
+): Promise<{
+  maxViewsByAudioId: Map<string, number>;
+  extraMetaByAudioId: Map<string, string>;
+}> {
+  const maxViewsByAudioId = new Map<string, number>();
+  const extraMetaByAudioId = new Map<string, string>();
+  const uniqueIds = Array.from(new Set(audioIds.filter(Boolean))).slice(0, 120);
+  if (uniqueIds.length === 0) {
+    return { maxViewsByAudioId, extraMetaByAudioId };
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('global_reels')
+      .select('audio_id, title, caption, search_tags, views')
+      .in('audio_id', uniqueIds)
+      .order('views', { ascending: false, nullsFirst: false })
+      .limit(240);
+
+    if (error || !Array.isArray(data)) {
+      return { maxViewsByAudioId, extraMetaByAudioId };
+    }
+
+    const metaBuckets = new Map<string, string[]>();
+    for (const row of data as Array<{
+      audio_id?: string | null;
+      title?: string | null;
+      caption?: string | null;
+      search_tags?: string[] | null;
+      views?: number | null;
+    }>) {
+      const aid = typeof row.audio_id === 'string' ? row.audio_id.trim() : '';
+      if (!aid) continue;
+
+      const views = typeof row.views === 'number' && Number.isFinite(row.views) ? row.views : 0;
+      if (views > (maxViewsByAudioId.get(aid) ?? 0)) {
+        maxViewsByAudioId.set(aid, views);
+      }
+
+      const bucket = metaBuckets.get(aid) || [];
+      if (bucket.length < 6) {
+        const snippetParts = [
+          typeof row.title === 'string' ? row.title.slice(0, 120) : '',
+          typeof row.caption === 'string' ? row.caption.slice(0, 180) : '',
+          Array.isArray(row.search_tags) ? row.search_tags.join(' ') : '',
+        ].filter(Boolean);
+        if (snippetParts.length > 0) {
+          bucket.push(snippetParts.join(' '));
+          metaBuckets.set(aid, bucket);
+        }
+      }
+    }
+
+    for (const [aid, snippets] of metaBuckets.entries()) {
+      extraMetaByAudioId.set(aid, snippets.join(' ').slice(0, 600));
+    }
+  } catch {
+    // Non-fatal: continue gracefully with audio track metadata alone
+  }
+
+  return { maxViewsByAudioId, extraMetaByAudioId };
 }
 
 /**
@@ -364,7 +441,26 @@ export async function queryAudioLibrary(
   const savedFiltered =
     sort === 'saved' ? rows.filter((r) => savedMap.has(r.audio_id)) : rows;
   const annotated = annotateSavedFlag(savedFiltered, savedMap);
-  const sorted = sortAudioTracks(annotated, sort, savedMap);
+
+  const nowMs = deps?.nowMs ? deps.nowMs() : Date.now();
+  const needsLinkedSignals =
+    annotated.length > 0 &&
+    (sort === 'trending' || sort === 'for_your_dna' || hasCreatorDnaAudioSignals(params.dnaContext));
+
+  const { maxViewsByAudioId, extraMetaByAudioId } = needsLinkedSignals
+    ? await fetchLinkedReelSignalsForAudio(
+        supabase,
+        annotated.map((t) => t.audio_id)
+      )
+    : { maxViewsByAudioId: undefined, extraMetaByAudioId: undefined };
+
+  const sorted = sortAudioTracks(annotated, sort, {
+    savedAtByAudioId: savedMap,
+    dnaContext: params.dnaContext,
+    extraMetaByAudioId,
+    maxViewsByAudioId,
+    nowMs,
+  });
 
   return {
     tracks: sorted.slice(offset, offset + limit),

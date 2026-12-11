@@ -95,7 +95,7 @@ export const WorkspacePlanUsageView: React.FC<WorkspacePlanUsageViewProps> = ({
   return (
     <div
       data-testid="workspace-plan-usage-view"
-      className="max-w-[1160px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6"
+      className="max-w-[1160px] w-full min-w-0 mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-[calc(24px+env(safe-area-inset-bottom))] space-y-6 overflow-x-clip"
     >
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -132,35 +132,35 @@ export const WorkspacePlanUsageView: React.FC<WorkspacePlanUsageViewProps> = ({
       </div>
 
       {/* Plan Card + Account Card */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <section className="rounded-xl border border-white/[0.08] bg-[#111419] p-5 flex flex-col justify-between gap-4">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 min-w-0">
+        <section className="min-w-0 rounded-xl border border-white/[0.08] bg-[#111419] p-4 sm:p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-3 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-2 text-xs font-mono uppercase tracking-[0.1em] text-amber-400">
-                <CreditCard className="w-3.5 h-3.5" />
+                <CreditCard className="w-3.5 h-3.5 shrink-0" />
                 Active Tier
               </span>
-              <span className="font-mono text-[11px] px-2.5 py-0.5 rounded-full border border-amber-500/35 bg-amber-500/12 text-amber-300">
+              <span className="font-mono text-[11px] px-2.5 py-0.5 rounded-full border border-amber-500/35 bg-amber-500/12 text-amber-300 shrink-0">
                 {activePlan.name} · {priceLabel}
               </span>
             </div>
 
-            <div>
-              <h2 className="text-lg font-semibold text-[#F8FAFC]">
+            <div className="min-w-0">
+              <h2 className="text-lg font-semibold text-[#F8FAFC] break-words">
                 YouTuMax {activePlan.name}
               </h2>
-              <p className="text-xs text-[#A1A1AA] mt-1 leading-relaxed">
+              <p className="text-xs text-[#A1A1AA] mt-1 leading-relaxed break-words">
                 {activePlan.tagline}
               </p>
             </div>
 
             <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[#A1A1AA]">
               <span className="inline-flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-amber-400" />
+                <CheckCircle2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 {billingLabel}
               </span>
               <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 {blueprintsCount} reference blueprints unlocked
               </span>
             </div>
@@ -177,15 +177,15 @@ export const WorkspacePlanUsageView: React.FC<WorkspacePlanUsageViewProps> = ({
           </div>
         </section>
 
-        <section className="rounded-xl border border-white/[0.08] bg-[#111419] p-5 flex flex-col justify-between gap-4">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
+        <section className="min-w-0 rounded-xl border border-white/[0.08] bg-[#111419] p-4 sm:p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-3 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-2 text-xs font-mono uppercase tracking-[0.1em] text-[#A1A1AA]">
-                <Cloud className="w-3.5 h-3.5 text-amber-400" />
+                <Cloud className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 Account &amp; Sync
               </span>
               <span
-                className={`font-mono text-[11px] px-2.5 py-0.5 rounded-full border ${
+                className={`font-mono text-[11px] px-2.5 py-0.5 rounded-full border shrink-0 ${
                   cloudSynced
                     ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
                     : 'border-white/[0.1] bg-white/[0.04] text-[#A1A1AA]'
@@ -199,11 +199,11 @@ export const WorkspacePlanUsageView: React.FC<WorkspacePlanUsageViewProps> = ({
               </span>
             </div>
 
-            <div>
-              <h2 className="text-base font-semibold text-[#F8FAFC] truncate">
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-[#F8FAFC] break-words">
                 {user?.displayName || user?.email || (isGuestSession ? 'Guest Session' : 'Local Creator')}
               </h2>
-              <p className="text-xs text-[#A1A1AA] mt-0.5 truncate">
+              <p className="text-xs text-[#A1A1AA] mt-0.5 break-words">
                 {user?.email ||
                   (isGuestSession
                     ? 'Sign in with Google or email to sync your scripts, carousels, and Creator DNA across devices.'

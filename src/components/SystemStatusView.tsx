@@ -96,7 +96,7 @@ export const SystemStatusView: React.FC<SystemStatusViewProps> = ({
   return (
     <main
       data-testid="system-status-view"
-      className="max-w-[1160px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6"
+      className="max-w-[1160px] w-full min-w-0 mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8 pb-[calc(24px+env(safe-area-inset-bottom))] space-y-6 overflow-x-clip"
     >
       <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-[#222B35]">
         <div className="space-y-1.5">
@@ -156,30 +156,30 @@ export const SystemStatusView: React.FC<SystemStatusViewProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
         {cards.map((card) => {
           const Icon = card.icon;
           return (
             <section
               key={card.id}
               data-testid={`health-card-${card.id}`}
-              className="bg-[#13181E]/90 backdrop-blur-md border border-[#222B35] hover:border-[#E89D3C]/45 hover:-translate-y-0.5 transition-all duration-200 rounded-[10px] p-5 flex flex-col justify-between gap-4"
+              className="min-w-0 bg-[#13181E]/90 backdrop-blur-md border border-[#222B35] hover:border-[#E89D3C]/45 hover:-translate-y-0.5 transition-all duration-200 rounded-[10px] p-4 sm:p-5 flex flex-col justify-between gap-4"
             >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 min-w-0">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
                   <div className="w-9 h-9 rounded-[6px] bg-[#0B0E11] border border-[#222B35] flex items-center justify-center shrink-0">
                     <Icon className="w-4 h-4 text-[#E89D3C]" />
                   </div>
-                  <div className="space-y-0.5">
-                    <h2 className="text-[14px] font-semibold text-[#F3F5F7]">
+                  <div className="space-y-0.5 min-w-0 flex-1">
+                    <h2 className="text-[14px] font-semibold text-[#F3F5F7] break-words">
                       {card.title}
                     </h2>
-                    <p className="text-[12px] text-[#8D99A6]">{card.subtitle}</p>
+                    <p className="text-[12px] text-[#8D99A6] break-words">{card.subtitle}</p>
                   </div>
                 </div>
 
                 <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] border font-mono text-[11px] shrink-0 ${
+                  className={`inline-flex items-center self-start gap-1.5 px-2.5 py-1 rounded-[6px] border font-mono text-[11px] shrink-0 ${
                     card.ok
                       ? 'bg-[#123138] border-[#1D4D57] text-[#38B27A]'
                       : 'bg-[#2A1416] border-[#E04F4F]/45 text-[#E04F4F]'

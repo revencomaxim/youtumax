@@ -5,13 +5,11 @@ import {
   ArrowLeft,
   Bookmark,
   BookmarkCheck,
-  Check,
-  ChevronDown,
   Clock,
   Compass,
   EyeOff,
   Film,
-  History,
+  Info,
   Link2,
   Loader2,
   Play,
@@ -19,16 +17,21 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  Shuffle,
   SlidersHorizontal,
   Sparkles,
-  Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
 import { aiFetch } from '../utils/aiClientUtils';
 import { OverlayPortal } from './OverlayPortal';
 import { ReelNativePlayerModal } from './ReelNativePlayerModal';
+import {
+  registerVideoDetailsRestoreHandler,
+  subscribePauseInlineFeedVideos,
+  type MinimizedReelModalTab,
+} from '../utils/minimizedReelModalStore';
+import { VideoRadarInlineMedia } from './videoradar/VideoRadarInlineMedia';
+import { VideoRadarFiltersDrawer } from './videoradar/VideoRadarFiltersDrawer';
 import type { ReelInteractionType } from '../utils/freshMixUtils';
 import {
   createInitialUniversalLaneState,
@@ -40,6 +43,7 @@ import {
 } from '../utils/universalSearchUtils';
 import {
   canAutoTriggerSearchLoadMore,
+  countActiveVideoRadarFilters,
   formatSearchSourceBannerText,
   mergeDeduplicatedReels,
   parseNumericMinViews,
@@ -63,6 +67,7 @@ import {
   type ReelsFeedSortOption,
   type ReelsFeedTabOption,
   type UserRadarStatusPayload,
+  type VideoRadarFeedMode,
 } from '../types/reelsFeed';
 
 const FEED_PAGE_SIZE = 16;
@@ -79,11 +84,15 @@ interface SavedRadarTopic {
 interface ReelsResearchFeedViewProps {
   initialMode?: 'feed' | 'vault' | 'tracked';
   defaultNicheLabel?: string;
+  nicheKeywords?: string[];
+  isProfileHydrating?: boolean;
+  radarProfileRevision?: number;
   userId?: string;
   initialReelShortcode?: string | null;
   onConsumeInitialReelShortcode?: () => void;
   initialSearchQuery?: string | null;
   onConsumeInitialSearchQuery?: () => void;
+  pinReelHighlightTick?: number;
   onDissectReelIntoScript?: (payload: DissectReelPayload) => void;
   onSendReelToVideoAnalyzer?: (payload: ReelWorkspaceTransferPayload) => void;
   onSendReelToBoardAgent?: (payload: ReelWorkspaceTransferPayload) => void;
@@ -99,10 +108,18 @@ function formatCooldownLabel(remainingMs: number): string {
   return `${hours}h`;
 }
 
-function loadSavedTopics(): SavedRadarTopic[] {
+function getSavedTopicsStorageKey(userId?: string): string {
+  const cleanUid = String(userId || '').trim();
+  if (!cleanUid || cleanUid === 'local-user') {
+    return `${SAVED_TOPICS_STORAGE_KEY}:guest`;
+  }
+  return `${SAVED_TOPICS_STORAGE_KEY}:${cleanUid}`;
+}
+
+function loadSavedTopics(userId?: string): SavedRadarTopic[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
-    const raw = window.localStorage.getItem(SAVED_TOPICS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getSavedTopicsStorageKey(userId));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -121,10 +138,10 @@ function loadSavedTopics(): SavedRadarTopic[] {
   }
 }
 
-function persistSavedTopics(topics: SavedRadarTopic[]): void {
+function persistSavedTopics(topics: SavedRadarTopic[], userId?: string): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.setItem(SAVED_TOPICS_STORAGE_KEY, JSON.stringify(topics));
+    window.localStorage.setItem(getSavedTopicsStorageKey(userId), JSON.stringify(topics));
   } catch {
     // ignore storage errors
   }
@@ -145,13 +162,6 @@ const SORT_OPTIONS: Array<{ value: ReelsFeedSortOption; label: string }> = [
   { value: 'outlier_score', label: 'Highest Outlier' },
   { value: 'posted_at', label: 'Newest' },
   { value: 'engagement_rate', label: 'Engagement' },
-];
-
-const PRIMARY_SORT_PILLS: Array<{ value: ReelsFeedSortOption; label: string }> = [
-  { value: 'fresh_mix', label: 'Fresh Mix' },
-  { value: 'views', label: 'Top Views' },
-  { value: 'outlier_score', label: 'Highest Outlier' },
-  { value: 'posted_at', label: 'Newest' },
 ];
 
 const UNIVERSAL_SEARCH_SCOPES: Array<{ id: UniversalSearchScope; label: string }> = [
@@ -184,24 +194,39 @@ const QUALITY_VIEW_PILL_OPTIONS: Array<{
 export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
   initialMode = 'feed',
   defaultNicheLabel = '',
+  nicheKeywords = [],
+  isProfileHydrating = false,
+  radarProfileRevision = 0,
   userId = 'local-user',
   initialReelShortcode = null,
   onConsumeInitialReelShortcode,
   initialSearchQuery = null,
   onConsumeInitialSearchQuery,
+  pinReelHighlightTick = 0,
   onDissectReelIntoScript,
   onSendReelToVideoAnalyzer,
   onSendReelToBoardAgent,
   onAddReelToBoard,
   onAdaptInStudio,
 }) => {
+  const [feedMode, setFeedMode] = useState<VideoRadarFeedMode>(
+    initialMode === 'tracked' ? 'for_you' : 'discover'
+  );
   const [activeTab, setActiveTab] = useState<ReelsFeedTabOption>(
     initialMode === 'vault' ? 'vault' : initialMode === 'tracked' ? 'tracked' : 'all'
   );
   const [activeNicheLabel, setActiveNicheLabel] = useState<string>('');
-  const [savedTopics, setSavedTopics] = useState<SavedRadarTopic[]>(() => loadSavedTopics());
-  const [topicMenuOpen, setTopicMenuOpen] = useState(false);
-  const [statusStripDismissed, setStatusStripDismissed] = useState(false);
+  const [profileHydrationBypassed, setProfileHydrationBypassed] = useState<boolean>(false);
+  const [savedTopics, setSavedTopics] = useState<SavedRadarTopic[]>(() => loadSavedTopics(userId));
+  const [highlightFirstAdapt, setHighlightFirstAdapt] = useState<boolean>(false);
+  const [showPinReelHint, setShowPinReelHint] = useState<boolean>(false);
+  const getWorkspaceScrollRoot = (): HTMLElement | null =>
+    typeof document !== 'undefined'
+      ? document.querySelector<HTMLElement>('[data-workspace-scroll-container="true"]')
+      : null;
+  const sessionSeenDiscoverShortcodesRef = useRef<Set<string>>(new Set());
+  const lastRadarProfileRevisionRef = useRef<number>(radarProfileRevision);
+  const autoSeededNicheKeyRef = useRef<string>('');
 
   const [sessionSeed, setSessionSeed] = useState<string>(() =>
     Math.random().toString(36).slice(2, 10)
@@ -269,9 +294,79 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
   const [hasMoreSearch, setHasMoreSearch] = useState<boolean>(true);
   const [searchEmptyNeedsClick, setSearchEmptyNeedsClick] = useState<boolean>(false);
 
-  // Active player modal & cover error tracking
+  // Active player modal, inline single-video feed playback & cover error tracking
   const [activeReel, setActiveReel] = useState<GlobalReelItem | null>(null);
+  const [modalRestoreState, setModalRestoreState] = useState<{
+    tab: MinimizedReelModalTab;
+    scrollTop: number;
+  }>({ tab: 'breakdown', scrollTop: 0 });
+  const [playingReelId, setPlayingReelId] = useState<string | null>(null);
+  const [inlineMuted, setInlineMuted] = useState<boolean>(true);
   const [failedThumbCodes, setFailedThumbCodes] = useState<Record<string, boolean>>({});
+
+  const handleToggleInlinePlay = useCallback((shortcode: string) => {
+    setPlayingReelId((prev) => (prev === shortcode ? null : shortcode));
+  }, []);
+
+  const handleAutoPauseInline = useCallback((shortcode: string) => {
+    setPlayingReelId((prev) => (prev === shortcode ? null : prev));
+  }, []);
+
+  const handleToggleInlineMute = useCallback(() => {
+    setInlineMuted((prev) => !prev);
+  }, []);
+
+  const handleThumbError = useCallback((shortcode: string) => {
+    setFailedThumbCodes((prev) => (prev[shortcode] ? prev : { ...prev, [shortcode]: true }));
+  }, []);
+
+  // Pause inline playback when switching VideoRadar views or feed modes
+  useEffect(() => {
+    setPlayingReelId(null);
+  }, [activeTab, feedMode]);
+
+  useEffect(() => {
+    const unsubPause = subscribePauseInlineFeedVideos(() => {
+      setPlayingReelId(null);
+    });
+    const unsubRestore = registerVideoDetailsRestoreHandler('videoradar', (snapshot) => {
+      setPlayingReelId(null);
+      setModalRestoreState({
+        tab: snapshot.activeTab,
+        scrollTop: snapshot.savedScrollTop,
+      });
+      setActiveReel(snapshot.reel);
+    });
+    return () => {
+      unsubPause();
+      unsubRestore();
+    };
+  }, []);
+
+  // Failsafe timer so waiting for Creator DNA hydration never stalls the feed if cloud is slow
+  useEffect(() => {
+    if (!isProfileHydrating) {
+      setProfileHydrationBypassed(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setProfileHydrationBypassed(true);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [isProfileHydrating]);
+
+  const waitingForProfileNiche =
+    initialMode === 'feed' && isProfileHydrating && !profileHydrationBypassed;
+
+  const normalizedNicheKeywordsKey = useMemo(
+    () => nicheKeywords.map((k) => k.trim()).filter(Boolean).slice(0, 16).join('|'),
+    [nicheKeywords]
+  );
+
+  // Reset per-session Discover exclusions whenever user or active niche changes
+  useEffect(() => {
+    sessionSeenDiscoverShortcodesRef.current.clear();
+  }, [userId, activeNicheLabel, defaultNicheLabel]);
 
   // Track Channel dialog
   const [showTrackChannelModal, setShowTrackChannelModal] = useState(false);
@@ -314,26 +409,74 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
   const requestIdRef = useRef<number>(0);
   const isSentinelIntersectingRef = useRef<boolean>(false);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
-  const topicMenuRef = useRef<HTMLDivElement | null>(null);
+  const filtersToggleBtnRef = useRef<HTMLButtonElement | null>(null);
   const viewedSentRef = useRef<Set<string>>(new Set());
   const pendingImpressionsRef = useRef<Map<string, ReelInteractionType>>(new Map());
   const dwellTimersRef = useRef<Map<string, number>>(new Map());
   const cardRefsMap = useRef<Map<string, HTMLElement>>(new Map());
 
+  const prevUserIdRef = useRef<string>(userId);
+
   useEffect(() => {
     setActiveTab(initialMode === 'vault' ? 'vault' : initialMode === 'tracked' ? 'tracked' : 'all');
   }, [initialMode]);
 
+  // Strict cross-account isolation: VideoRadar stays mounted across auth transitions,
+  // so immediately wipe in-memory tracked state & abort stale requests whenever `userId` changes.
   useEffect(() => {
-    if (!topicMenuOpen) return;
-    const onDocMouseDown = (e: MouseEvent) => {
-      if (topicMenuRef.current && !topicMenuRef.current.contains(e.target as Node)) {
-        setTopicMenuOpen(false);
-      }
+    if (prevUserIdRef.current === userId) return;
+    prevUserIdRef.current = userId;
+    requestIdRef.current += 1;
+    abortControllerRef.current?.abort();
+    setTrackedHandles([]);
+    setCreators([]);
+    setMatchedCreators([]);
+    setSelectedChannels([]);
+    setActiveReel(null);
+    setPlayingReelId(null);
+    setRadarStatus(null);
+    setReels([]);
+    reelsRef.current = [];
+    setSavedTopics(loadSavedTopics(userId));
+  }, [userId]);
+
+  // Spotlight Card 0's "Adapt in Studio" CTA when triggered from First Video "2. Pin 1 Reel ->"
+  useEffect(() => {
+    if (!pinReelHighlightTick) return;
+    setHighlightFirstAdapt(true);
+    setShowPinReelHint(true);
+
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        const firstCardEl = document.querySelector<HTMLElement>(
+          '[data-videoradar-first-card="true"]'
+        );
+        const prefersReduced =
+          typeof window !== 'undefined' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        firstCardEl?.scrollIntoView({
+          behavior: prefersReduced ? 'auto' : 'smooth',
+          block: 'start',
+        });
+      });
+    });
+
+    const highlightTimer = window.setTimeout(() => {
+      setHighlightFirstAdapt(false);
+    }, 2500);
+
+    const hintTimer = window.setTimeout(() => {
+      setShowPinReelHint(false);
+    }, 5000);
+
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.clearTimeout(highlightTimer);
+      window.clearTimeout(hintTimer);
     };
-    document.addEventListener('mousedown', onDocMouseDown);
-    return () => document.removeEventListener('mousedown', onDocMouseDown);
-  }, [topicMenuOpen]);
+  }, [pinReelHighlightTick]);
 
   const upsertSavedTopic = useCallback(
     (label: string, updates?: Partial<SavedRadarTopic>) => {
@@ -362,11 +505,11 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
               },
               ...prev,
             ];
-        persistSavedTopics(nextList);
+        persistSavedTopics(nextList, userId);
         return nextList;
       });
     },
-    []
+    [userId]
   );
 
   const showToast = useCallback((msg: string) => {
@@ -412,17 +555,54 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
   }, []);
 
   const buildFeedQueryParams = useCallback(
-    (offsetVal: number, limitVal: number = FEED_PAGE_SIZE) => {
+    (
+      offsetVal: number,
+      limitVal: number = FEED_PAGE_SIZE,
+      opts?: { excludeShortcodes?: string[] }
+    ) => {
       const qs = new URLSearchParams();
-      qs.set('tab', activeTab);
-      if (activeTab === 'all' && activeNicheLabel.trim()) {
-        const canonicalKey = normalizeNicheKey(activeNicheLabel);
-        if (canonicalKey) qs.set('nicheKey', canonicalKey);
+      const effectiveFeedMode: VideoRadarFeedMode =
+        initialMode === 'feed' ? feedMode : activeTab === 'tracked' ? 'for_you' : 'discover';
+      const effectiveTabForQuery: ReelsFeedTabOption =
+        initialMode === 'vault'
+          ? 'vault'
+          : effectiveFeedMode === 'for_you'
+            ? 'tracked'
+            : activeTab;
+      qs.set('tab', effectiveTabForQuery);
+      if (initialMode === 'feed') {
+        qs.set('feed_mode', effectiveFeedMode);
       }
+
+      if (effectiveTabForQuery === 'all') {
+        const explicitTopic = activeNicheLabel.trim();
+        const profileNiche = (radarStatus?.nicheLabel || defaultNicheLabel || '').trim();
+        const effectiveNiche = explicitTopic || profileNiche;
+        if (effectiveNiche) {
+          const canonicalKey = normalizeNicheKey(effectiveNiche);
+          if (canonicalKey) qs.set('nicheKey', canonicalKey);
+        }
+        if (!explicitTopic && normalizedNicheKeywordsKey) {
+          qs.set(
+            'niche_keywords',
+            normalizedNicheKeywordsKey
+              .split('|')
+              .map((k) => k.trim())
+              .filter(Boolean)
+              .slice(0, 16)
+              .join(',')
+          );
+          qs.set('profileFallback', '1');
+        }
+        if (opts?.excludeShortcodes && opts.excludeShortcodes.length > 0) {
+          qs.set('exclude_shortcodes', opts.excludeShortcodes.slice(0, 120).join(','));
+        }
+      }
+
       if (selectedChannels.length > 0) qs.set('channels', selectedChannels.join(','));
       if (minOutlier.trim()) qs.set('minOutlier', minOutlier.trim());
       if (maxOutlier.trim()) qs.set('maxOutlier', maxOutlier.trim());
-      const isDiscoveryView = activeTab === 'all' && selectedChannels.length === 0;
+      const isDiscoveryView = effectiveTabForQuery === 'all' && selectedChannels.length === 0;
       if (minViews.trim() && (isDiscoveryView || minViews.trim() !== '25000')) {
         qs.set('minViews', minViews.trim());
       } else if (isDiscoveryView && !minViews.trim()) {
@@ -443,8 +623,13 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
       return qs;
     },
     [
+      initialMode,
+      feedMode,
       activeTab,
       activeNicheLabel,
+      defaultNicheLabel,
+      radarStatus?.nicheLabel,
+      normalizedNicheKeywordsKey,
       selectedChannels,
       minOutlier,
       maxOutlier,
@@ -507,6 +692,8 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
 
   const openReelModal = useCallback(
     (reel: GlobalReelItem) => {
+      setPlayingReelId(null);
+      setModalRestoreState({ tab: 'breakdown', scrollTop: 0 });
       setActiveReel(reel);
       queueImpression(reel.shortcode, 'played');
       void flushImpressions();
@@ -515,7 +702,7 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
   );
 
   const fetchFeed = useCallback(
-    async (opts?: { silent?: boolean }) => {
+    async (opts?: { silent?: boolean; excludeSessionSeen?: boolean }) => {
       const reqId = ++requestIdRef.current;
       abortControllerRef.current?.abort();
       const controller = new AbortController();
@@ -528,9 +715,16 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
       setBackendUnconfigured(false);
       consecutiveEmptyLiveRef.current = 0;
       setLivePage(2);
-      setCanFetchMoreLive(activeTab !== 'vault');
+      const isForYouMode = initialMode === 'feed' && feedMode === 'for_you';
+      setCanFetchMoreLive(activeTab !== 'vault' && !isForYouMode);
       try {
-        const qs = buildFeedQueryParams(0, FEED_PAGE_SIZE);
+        const excludeList =
+          opts?.excludeSessionSeen && initialMode === 'feed' && feedMode === 'discover'
+            ? Array.from(sessionSeenDiscoverShortcodesRef.current).slice(-120)
+            : undefined;
+        const qs = buildFeedQueryParams(0, FEED_PAGE_SIZE, {
+          excludeShortcodes: excludeList,
+        });
         const res = await aiFetch(`/api/reels/feed?${qs.toString()}`, {
           signal: controller.signal,
         });
@@ -547,7 +741,13 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
           : Array.isArray(data.items)
             ? (data.items as GlobalReelItem[])
             : [];
+        reelsRef.current = loadedReels;
         setReels(loadedReels);
+        if (initialMode === 'feed' && feedMode === 'discover') {
+          for (const item of loadedReels) {
+            if (item.shortcode) sessionSeenDiscoverShortcodesRef.current.add(item.shortcode);
+          }
+        }
         const nextOff = typeof data.nextOffset === 'number' ? data.nextOffset : loadedReels.length;
         const totalMatch =
           typeof data.total_matching === 'number'
@@ -562,19 +762,70 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
               ? data.hasMoreInDb
               : nextOff < totalMatch;
 
+        const nextTrackedHandles = Array.isArray(data.trackedHandles)
+          ? (data.trackedHandles as string[])
+          : [];
+        const trackedCount =
+          typeof data.tracked_count === 'number' ? data.tracked_count : nextTrackedHandles.length;
+
         setTotalMatching(totalMatch);
         setNextDbOffset(nextOff);
         setHasMoreLocal(dbHasMore);
-        setCanFetchMoreLive(activeTab !== 'vault');
+        setCanFetchMoreLive(activeTab !== 'vault' && (!isForYouMode || trackedCount > 0));
         setUnseenRemaining(
           typeof data.unseen_remaining === 'number' ? data.unseen_remaining : null
         );
 
-        if (Array.isArray(data.creators)) {
-          setCreators(data.creators as GlobalCreatorItem[]);
-        }
-        if (Array.isArray(data.trackedHandles)) {
-          setTrackedHandles(data.trackedHandles as string[]);
+        setCreators(Array.isArray(data.creators) ? (data.creators as GlobalCreatorItem[]) : []);
+        setTrackedHandles(nextTrackedHandles);
+
+        // If a new user has a saved Creator DNA niche/custom niche with 0 cached niche matches yet,
+        // trigger ONE guarded live niche pull for that exact niche so Discover surfaces real niche Reels fast.
+        const nicheMatchedCount =
+          typeof data.niche_matched_count === 'number' ? data.niche_matched_count : loadedReels.length;
+        const resolvedNicheLabel = (
+          activeNicheLabel.trim() ||
+          radarStatus?.nicheLabel ||
+          defaultNicheLabel ||
+          ''
+        ).trim();
+        const resolvedNicheKey = normalizeNicheKey(resolvedNicheLabel);
+        if (
+          initialMode === 'feed' &&
+          feedMode === 'discover' &&
+          !opts?.silent &&
+          resolvedNicheKey &&
+          nicheMatchedCount === 0 &&
+          autoSeededNicheKeyRef.current !== resolvedNicheKey &&
+          !debouncedKeyword &&
+          selectedChannels.length === 0
+        ) {
+          autoSeededNicheKeyRef.current = resolvedNicheKey;
+          void aiFetch('/api/reels/load-more', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              tab: 'all',
+              feed_mode: 'discover',
+              nicheLabel: resolvedNicheLabel,
+              nicheKey: resolvedNicheKey,
+              page: 1,
+              minViews: parseNumericMinViews(minViews),
+            }),
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((liveData) => {
+              if (controller.signal.aborted || requestIdRef.current !== reqId) return;
+              const liveReels = Array.isArray(liveData?.reels)
+                ? (liveData.reels as GlobalReelItem[])
+                : [];
+              if (liveReels.length > 0) {
+                setReels((prev) => mergeDeduplicatedReels(liveReels, prev));
+              }
+            })
+            .catch(() => {
+              // Non-fatal: keep existing feed results visible
+            });
         }
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError' || requestIdRef.current !== reqId) {
@@ -587,7 +838,18 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
         }
       }
     },
-    [activeTab, buildFeedQueryParams]
+    [
+      initialMode,
+      feedMode,
+      activeTab,
+      activeNicheLabel,
+      radarStatus?.nicheLabel,
+      defaultNicheLabel,
+      debouncedKeyword,
+      selectedChannels.length,
+      minViews,
+      buildFeedQueryParams,
+    ]
   );
 
   const executeUniversalSearch = useCallback(
@@ -749,9 +1011,13 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
     [activeSearchQuery, universalQuery, universalScope, sortBy, minViews, sessionSeed, showToast]
   );
 
-  // Trigger unified reload whenever mode, query, or filter/sort controls change.
-  // Note: explicit search submit sets `pendingSearchFetchOptsRef` so initial submit never double-fires!
+  // Trigger unified reload whenever auth account, profile hydration, mode, query, or filter/sort controls change.
+  // Waits briefly for Creator DNA hydration on signed-in accounts so new users immediately get niche-prioritized Reels.
   useEffect(() => {
+    if (waitingForProfileNiche) {
+      setIsLoadingInitial(true);
+      return;
+    }
     if (activeMode === 'search' && activeSearchQuery) {
       if (searchOriginRef.current === 'creator_preview') return;
       const pendingOpts = pendingSearchFetchOptsRef.current;
@@ -764,7 +1030,59 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
       return;
     }
     void fetchFeed();
-  }, [activeMode, activeSearchQuery, universalScope, executeUniversalSearch, fetchFeed]);
+  }, [
+    userId,
+    waitingForProfileNiche,
+    activeMode,
+    activeSearchQuery,
+    universalScope,
+    executeUniversalSearch,
+    fetchFeed,
+  ]);
+
+  // Immediately invalidate and refresh VideoRadar whenever onboarding finishes or Creator DNA niche updates
+  useEffect(() => {
+    if (radarProfileRevision <= 0) return;
+    if (lastRadarProfileRevisionRef.current === radarProfileRevision) return;
+    lastRadarProfileRevisionRef.current = radarProfileRevision;
+    sessionSeenDiscoverShortcodesRef.current.clear();
+    autoSeededNicheKeyRef.current = '';
+    setActiveNicheLabel('');
+    void fetchRadarStatus();
+    if (activeMode === 'feed' && !waitingForProfileNiche) {
+      void fetchFeed();
+    }
+  }, [radarProfileRevision, activeMode, waitingForProfileNiche, fetchRadarStatus, fetchFeed]);
+
+  const handleSelectFeedMode = useCallback(
+    (nextMode: VideoRadarFeedMode) => {
+      if (initialMode !== 'feed') return;
+      if (nextMode === feedMode && activeMode === 'feed') return;
+      setPlayingReelId(null);
+      abortControllerRef.current?.abort();
+      setActiveMode('feed');
+      setActiveSearchQuery(null);
+      setActiveSearchMeta(null);
+      setMatchedCreators([]);
+      setLocalPreview(null);
+      setSearchEmptyNeedsClick(false);
+      reelsRef.current = [];
+      setReels([]);
+      setNextDbOffset(0);
+      setHasMoreLocal(false);
+      setIsLoadingInitial(true);
+      setFeedMode(nextMode);
+      setActiveTab(nextMode === 'for_you' ? 'tracked' : 'all');
+      const workspaceScroller = getWorkspaceScrollRoot();
+      if (workspaceScroller) {
+        workspaceScroller.scrollTo({ top: 0, behavior: 'auto' });
+      }
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    },
+    [initialMode, feedMode, activeMode]
+  );
 
   const loadMore = useCallback(
     async (opts?: { manual?: boolean }) => {
@@ -970,6 +1288,7 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           tab: activeTab,
+          feed_mode: initialMode === 'feed' ? feedMode : activeTab === 'tracked' ? 'for_you' : 'discover',
           nicheLabel: effectiveNiche,
           nicheKey: normalizeNicheKey(effectiveNiche),
           channels: selectedChannels.length > 0 ? selectedChannels : undefined,
@@ -1164,21 +1483,6 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
     consecutiveEmptyLiveRef.current = 0;
   }, []);
 
-  const handleTabChange = useCallback((nextTab: ReelsFeedTabOption) => {
-    searchOriginRef.current = 'universal';
-    pendingSearchFetchOptsRef.current = null;
-    setActiveTab(nextTab);
-    setActiveMode('feed');
-    setActiveSearchQuery(null);
-    setActiveSearchMeta(null);
-    setMatchedCreators([]);
-    setNewShortcodes({});
-    setHasMoreSearch(true);
-    setSearchEmptyNeedsClick(false);
-    hasAutoRetriedEmptyRef.current = false;
-    consecutiveEmptyLiveRef.current = 0;
-  }, []);
-
   const handleSortChange = useCallback(
     (nextSort: ReelsFeedSortOption) => {
       consecutiveEmptyLiveRef.current = 0;
@@ -1342,6 +1646,8 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
     if (isLoadingInitial || reels.length === 0 || typeof IntersectionObserver === 'undefined') {
       return;
     }
+    const scrollRoot = getWorkspaceScrollRoot();
+
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
@@ -1369,7 +1675,7 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
           }
         }
       },
-      { threshold: 0.6 }
+      { root: scrollRoot, threshold: 0.6 }
     );
 
     for (const el of cardRefsMap.current.values()) {
@@ -1383,7 +1689,7 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
       }
       dwellTimersRef.current.clear();
     };
-  }, [isLoadingInitial, reels, queueImpression]);
+  }, [initialMode, isLoadingInitial, reels, queueImpression]);
 
   useEffect(() => {
     const sentinel = loadMoreSentinelRef.current;
@@ -1413,6 +1719,8 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
       void loadMore({ manual: false });
     };
 
+    const scrollRoot = getWorkspaceScrollRoot();
+
     const observer = new IntersectionObserver(
       (entries) => {
         const intersecting = Boolean(entries[0]?.isIntersecting);
@@ -1421,7 +1729,7 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
           tryAutoLoadMore();
         }
       },
-      { root: null, rootMargin: '600px 0px', threshold: 0 }
+      { root: scrollRoot, rootMargin: '600px 0px', threshold: 0 }
     );
     observer.observe(sentinel);
 
@@ -1429,6 +1737,7 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
       observer.disconnect();
     };
   }, [
+    initialMode,
     loadMore,
     reels.length,
     hasMoreSearch,
@@ -1489,43 +1798,61 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
   }, [creators]);
 
   const trackedHandlesSet = useMemo(() => {
-    const set = new Set<string>(trackedHandles.map((h) => h.toLowerCase()));
-    for (const c of creators) {
-      if (c.is_tracked) set.add(c.handle.toLowerCase());
+    const set = new Set<string>();
+    for (const raw of trackedHandles) {
+      const normalized = String(raw || '').trim().replace(/^@+/, '').toLowerCase();
+      if (normalized) set.add(normalized);
     }
     return set;
-  }, [trackedHandles, creators]);
+  }, [trackedHandles]);
 
   const displayedCreators = useMemo(() => {
-    if (activeTab === 'tracked' && trackedHandlesSet.size > 0) {
-      return creators.filter((c) => trackedHandlesSet.has(c.handle.toLowerCase()) || c.is_tracked);
+    const annotated = creators.map((c) => {
+      const normalized = String(c.handle || '').trim().replace(/^@+/, '').toLowerCase();
+      return {
+        ...c,
+        is_tracked: trackedHandlesSet.has(normalized),
+      };
+    });
+    if (activeTab === 'tracked') {
+      return annotated.filter((c) => c.is_tracked);
     }
-    return creators;
+    return annotated;
   }, [activeTab, creators, trackedHandlesSet]);
 
-  const extraFilterCount = useMemo(() => {
-    let count = 0;
-    if (selectedChannels.length > 0) count += selectedChannels.length;
-    if (minOutlier.trim() || maxOutlier.trim()) count += 1;
-    if (maxViews.trim()) count += 1;
-    if (minEngagement.trim() || maxEngagement.trim()) count += 1;
-    if (postedWithinDays !== '') count += 1;
-    if (keywordInput.trim()) count += 1;
-    if (sortBy !== 'fresh_mix') count += 1;
-    return count;
-  }, [
-    selectedChannels.length,
-    minOutlier,
-    maxOutlier,
-    maxViews,
-    minEngagement,
-    maxEngagement,
-    postedWithinDays,
-    keywordInput,
-    sortBy,
-  ]);
+  const activeFilterCount = useMemo(
+    () =>
+      countActiveVideoRadarFilters({
+        activeNicheLabel,
+        minViews,
+        universalScope,
+        sortBy,
+        selectedChannelsCount: selectedChannels.length,
+        minOutlier,
+        maxOutlier,
+        maxViews,
+        minEngagement,
+        maxEngagement,
+        postedWithinDays,
+        keywordInput,
+      }),
+    [
+      activeNicheLabel,
+      minViews,
+      universalScope,
+      sortBy,
+      selectedChannels.length,
+      minOutlier,
+      maxOutlier,
+      maxViews,
+      minEngagement,
+      maxEngagement,
+      postedWithinDays,
+      keywordInput,
+    ]
+  );
 
-  const hasActiveFilters = Boolean(activeNicheLabel.trim() || extraFilterCount > 0 || minViews !== '25000');
+  const hasActiveFilters = activeFilterCount > 0;
 
   const handleResetFilters = () => {
     setActiveNicheLabel('');
@@ -1539,6 +1866,7 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
     setPostedWithinDays('');
     setKeywordInput('');
     setDebouncedKeyword('');
+    setUniversalScope('auto');
     setSortBy('fresh_mix');
     setActiveMode('feed');
     setActiveSearchQuery(null);
@@ -1837,7 +2165,6 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
   const handleSetPrimaryNiche = async (label: string) => {
     const key = normalizeNicheKey(label);
     if (!key) return;
-    setTopicMenuOpen(false);
     setActiveNicheLabel(label);
     setActiveTab('all');
     try {
@@ -2055,339 +2382,72 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
     showToast(`Added "${reel.title.slice(0, 32)}" to Strategy Board.`);
   };
 
-  const activeTopicDisplay =
-    activeNicheLabel.trim() || radarStatus?.nicheLabel || defaultNicheLabel || 'All Niches';
-  const activeTopicObj = savedTopics.find(
-    (t) => t.key === normalizeNicheKey(activeTopicDisplay)
-  );
-  const isActivelySyncing =
-    radarStatus?.radarStatus === 'seeding' || isBatchingMore || isScoutingNiche;
-
   const activeReelIndex = activeReel
     ? reels.findIndex((r) => r.shortcode === activeReel.shortcode)
     : -1;
 
   return (
-    <div data-testid="videoradar-view" className="min-h-0 flex flex-col bg-[#0B0E11] text-[#F3F5F7]">
-      {/* Slim Optional Status Strip (36px height, Deep Petrol Teal, dismissible) */}
-      {!statusStripDismissed && (
-        <div
-          id="radar-status-strip"
-          data-testid="videoradar-status-strip"
-          className="h-9 shrink-0 bg-[#123138] border-b border-[#1D4D57] px-4 flex items-center justify-between gap-3"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {isActivelySyncing ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E89D3C] shrink-0" />
-            ) : (
-              <span className="w-2 h-2 rounded-full bg-[#38B27A] shrink-0" aria-hidden="true" />
-            )}
-            <p className="font-body text-[12px] text-[#F3F5F7] truncate">
-              {radarStatus?.radarStatus === 'seeding'
-                ? `VideoRadar is seeding ${activeTopicDisplay} — new Reels appearing automatically...`
-                : isBatchingMore
-                  ? `Batching fresh high-view Reels for ${activeTopicDisplay}...`
-                  : `VideoRadar library ready · ${activeTopicDisplay} (${
-                      activeTopicObj?.batches ?? 1
-                    } ${(activeTopicObj?.batches ?? 1) === 1 ? 'batch' : 'batches'} cached · 0 tokens browsing)`}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setStatusStripDismissed(true)}
-            aria-label="Dismiss status strip"
-            className="inline-flex items-center justify-center w-6 h-6 rounded-[6px] text-[#8D99A6] hover:text-[#F3F5F7] transition-colors cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 flex flex-col gap-5">
-        {/* Clean Two-Part Control Area */}
-        <section
-          aria-label="VideoRadar filters and actions"
-          className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-4 border-b border-[#222B35]"
-        >
-          {/* Left Side: View Switcher Tabs + Active Niche Switcher + New Topic */}
-          <div className="flex flex-wrap items-center gap-5">
-            <div className="flex items-center gap-5" role="tablist" aria-label="Library view">
-              {(
-                [
-                  { id: 'all', testId: 'videoradar-tab-all', label: 'All Niche Winners' },
-                  {
-                    id: 'tracked',
-                    testId: 'videoradar-tab-tracked',
-                    label: `Tracked Channels${trackedHandles.length > 0 ? ` (${trackedHandles.length})` : ''}`,
-                  },
-                  { id: 'vault', testId: 'videoradar-tab-vault', label: 'My Vault' },
-                ] as const
-              ).map((tab) => {
-                const isSelected = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    data-testid={tab.testId}
-                    onClick={() => handleTabChange(tab.id)}
-                    className={`relative pb-2 font-body text-[13px] font-medium transition-colors duration-[120ms] whitespace-nowrap cursor-pointer ${
-                      isSelected ? 'text-[#F3F5F7]' : 'text-[#8D99A6] hover:text-[#F3F5F7]'
-                    }`}
-                  >
-                    <span>{tab.label}</span>
-                    {isSelected && (
-                      <motion.span
-                        layoutId="videoradar-tab-indicator"
-                        transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                        className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-[#E89D3C]"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex items-center gap-2 relative" ref={topicMenuRef}>
+    <div data-testid="videoradar-view" className="min-h-0 flex flex-col text-[#F3F5F7]">
+      <div className="flex-1 w-full flex flex-col gap-2.5 sm:gap-3">
+        {/* Top VideoRadar Controls: Integrated 2-Mode Switcher (Discover | For You) + Single Slim Bar */}
+        <div className="flex flex-col md:flex-row md:items-center gap-2 min-w-0 max-w-full">
+          {initialMode === 'feed' && (
+            <div
+              role="tablist"
+              aria-label="VideoRadar feed mode"
+              data-testid="videoradar-feed-mode-switcher"
+              className="inline-grid grid-cols-2 md:inline-flex items-center p-1 rounded-xl border border-white/[0.08] bg-[#111419] shrink-0"
+            >
               <button
                 type="button"
-                data-testid="videoradar-topic-switcher"
-                onClick={() => setTopicMenuOpen((o) => !o)}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#13181E] border border-[#222B35] hover:border-[#1D4D57] text-[#F3F5F7] font-body text-[12px] font-medium transition-colors duration-[120ms] whitespace-nowrap cursor-pointer"
-              >
-                <History className="w-3.5 h-3.5 text-[#8D99A6]" />
-                <span className="max-w-[180px] truncate">{activeTopicDisplay}</span>
-                {activeTopicObj && (
-                  <span className="font-mono text-[11px] text-[#8D99A6]">
-                    · {activeTopicObj.batches}b
-                  </span>
-                )}
-                <ChevronDown className="w-3.5 h-3.5 text-[#8D99A6]" />
-              </button>
-
-              <button
-                type="button"
-                data-testid="videoradar-new-topic-btn"
-                onClick={() => {
-                  setNicheModalError(null);
-                  setShowScoutNicheModal(true);
-                }}
-                className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#0B0E11] border border-[#222B35] hover:border-[#E89D3C] text-[#8D99A6] hover:text-[#F3F5F7] font-body text-[12px] font-medium transition-colors duration-[120ms] whitespace-nowrap cursor-pointer"
-              >
-                + New Topic
-              </button>
-
-              {topicMenuOpen && (
-                <div className="absolute left-0 top-full mt-2 w-72 bg-[#13181E] border border-[#222B35] rounded-[10px] p-1.5 z-40">
-                  <div className="px-2.5 py-1.5 font-label text-[11px] font-bold uppercase tracking-[0.08em] text-[#8D99A6]">
-                    SAVED TOPICS &amp; SEARCH MEMORY
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveNicheLabel('');
-                      setTopicMenuOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-2 rounded-[6px] text-[12px] flex items-center justify-between transition-colors cursor-pointer ${
-                      !activeNicheLabel.trim()
-                        ? 'bg-[#123138] text-[#F3F5F7]'
-                        : 'text-[#8D99A6] hover:bg-[#0B0E11] hover:text-[#F3F5F7]'
-                    }`}
-                  >
-                    <span>All Library Niches</span>
-                    {!activeNicheLabel.trim() && <Check className="w-3.5 h-3.5 text-[#38B27A]" />}
-                  </button>
-
-                  {savedTopics.map((topic) => {
-                    const isSelected =
-                      normalizeNicheKey(activeNicheLabel) === topic.key ||
-                      (!activeNicheLabel &&
-                        normalizeNicheKey(radarStatus?.nicheLabel || '') === topic.key);
-                    const isPrimary =
-                      normalizeNicheKey(radarStatus?.nicheLabel || '') === topic.key;
-                    return (
-                      <div
-                        key={topic.key}
-                        className={`mt-0.5 rounded-[6px] px-2.5 py-2 transition-colors ${
-                          isSelected ? 'bg-[#123138]/70' : 'hover:bg-[#0B0E11]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveNicheLabel(topic.label);
-                              setActiveTab('all');
-                              setTopicMenuOpen(false);
-                            }}
-                            className="flex-1 min-w-0 text-left text-[12px] font-medium text-[#F3F5F7] truncate cursor-pointer"
-                          >
-                            {topic.label}
-                          </button>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <span className="font-mono text-[10px] text-[#8D99A6]">
-                              {topic.batches}b
-                            </span>
-                            {!isPrimary && (
-                              <button
-                                type="button"
-                                onClick={() => void handleSetPrimaryNiche(topic.label)}
-                                className="px-1.5 py-0.5 rounded-[4px] bg-[#0B0E11] border border-[#222B35] hover:border-[#E89D3C] text-[10px] text-[#8D99A6] hover:text-[#F3F5F7] cursor-pointer"
-                              >
-                                Primary
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSavedTopics((prev) => {
-                                  const next = prev.filter((t) => t.key !== topic.key);
-                                  persistSavedTopics(next);
-                                  return next;
-                                });
-                                if (normalizeNicheKey(activeNicheLabel) === topic.key) {
-                                  setActiveNicheLabel('');
-                                }
-                              }}
-                              aria-label={`Remove ${topic.label}`}
-                              className="p-0.5 text-[#8D99A6] hover:text-[#E04F4F] cursor-pointer"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          </div>
-                        </div>
-                        {topic.usedQueries && topic.usedQueries.length > 0 && (
-                          <div className="mt-1 font-mono text-[10px] text-[#8D99A6] truncate">
-                            Queries: {topic.usedQueries.slice(-3).join(', ')}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right Side: Segmented View-Floor Pills + Outline Actions + Primary CTA */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            {((activeTab === 'all' && selectedChannels.length === 0) || activeMode === 'search') && (
-              <div
-                data-testid="videoradar-quality-pills"
-                className="inline-flex items-center p-1 rounded-[6px] bg-[#13181E] border border-[#222B35] gap-1"
-                role="group"
-                aria-label="Minimum view floor"
-              >
-                {QUALITY_VIEW_PILL_OPTIONS.map((pill) => {
-                  const isSelected = minViews.trim() === pill.value;
-                  return (
-                    <button
-                      key={pill.label}
-                      type="button"
-                      data-testid={`videoradar-quality-pill-${pill.label}`}
-                      aria-pressed={isSelected}
-                      onClick={() => handleMinViewsChange(pill.value)}
-                      className={`relative px-2 py-1 rounded-[6px] font-mono text-[11px] font-medium tabular-nums transition-colors duration-[120ms] cursor-pointer ${
-                        isSelected
-                          ? 'text-[#F3F5F7]'
-                          : 'text-[#8D99A6] hover:text-[#F3F5F7]'
-                      }`}
-                    >
-                      {isSelected && (
-                        <motion.span
-                          layoutId="videoradar-floor-pill"
-                          transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                          className="absolute inset-0 rounded-[6px] bg-[#123138] border border-[#1D4D57]"
-                        />
-                      )}
-                      <span className="relative z-10">{pill.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setUrlModalError(null);
-                  setShowAddUrlModal(true);
-                }}
-                className="inline-flex items-center px-3 py-1.5 rounded-[6px] bg-[#13181E] border border-[#222B35] hover:border-[#1D4D57] text-[#F3F5F7] font-body text-[12px] font-medium transition-colors duration-[120ms] whitespace-nowrap cursor-pointer"
-              >
-                + Add URL
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setChannelModalError(null);
-                  setShowTrackChannelModal(true);
-                }}
-                className="inline-flex items-center px-3 py-1.5 rounded-[6px] bg-[#13181E] border border-[#222B35] hover:border-[#1D4D57] text-[#F3F5F7] font-body text-[12px] font-medium transition-colors duration-[120ms] whitespace-nowrap cursor-pointer"
-              >
-                + Track Channel
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowFiltersPanel((v) => !v)}
-                aria-expanded={showFiltersPanel}
-                title="Filters & Sort"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] border text-[12px] font-medium transition-colors duration-[120ms] cursor-pointer ${
-                  showFiltersPanel || extraFilterCount > 0
-                    ? 'bg-[#123138] border-[#1D4D57] text-[#F3F5F7]'
-                    : 'bg-[#13181E] border-[#222B35] hover:border-[#1D4D57] text-[#8D99A6] hover:text-[#F3F5F7]'
+                role="tab"
+                aria-selected={feedMode === 'discover'}
+                data-testid="videoradar-mode-discover-btn"
+                onClick={() => handleSelectFeedMode('discover')}
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  feedMode === 'discover'
+                    ? 'bg-[#F59E0B] text-[#0B0D10] shadow-sm'
+                    : 'text-[#A1A1AA] hover:text-[#F8FAFC]'
                 }`}
               >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Filters</span>
-                {extraFilterCount > 0 && (
-                  <span className="font-mono text-[10px] px-1 rounded bg-[#E89D3C] text-[#0B0E11]">
-                    {extraFilterCount}
+                <span>Discover</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={feedMode === 'for_you'}
+                data-testid="videoradar-mode-for-you-btn"
+                onClick={() => handleSelectFeedMode('for_you')}
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  feedMode === 'for_you'
+                    ? 'bg-[#F59E0B] text-[#0B0D10] shadow-sm'
+                    : 'text-[#A1A1AA] hover:text-[#F8FAFC]'
+                }`}
+              >
+                <span>For You</span>
+                {trackedHandles.length > 0 && (
+                  <span
+                    data-testid="videoradar-for-you-count"
+                    className={`font-mono text-[10px] tabular-nums leading-none px-1.5 py-0.5 rounded ${
+                      feedMode === 'for_you'
+                        ? 'bg-[#0B0D10]/15 text-[#0B0D10]'
+                        : 'bg-[#0B0D10] text-[#A1A1AA] border border-white/[0.08]'
+                    }`}
+                  >
+                    {trackedHandles.length}
                   </span>
                 )}
               </button>
-
-              {missingCoverShortcodes.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void handleRepairMissingCovers()}
-                  disabled={isRepairingCovers}
-                  title={`Repair ${missingCoverShortcodes.length} missing cover thumbnails`}
-                  aria-label="Repair Covers"
-                  className="inline-flex items-center justify-center w-8 h-8 rounded-[6px] bg-[#13181E] border border-[#222B35] hover:border-[#1D4D57] text-[#8D99A6] hover:text-[#F3F5F7] disabled:opacity-50 transition-colors cursor-pointer"
-                >
-                  {isRepairingCovers ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E89D3C]" />
-                  ) : (
-                    <RefreshCw className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              )}
             </div>
+          )}
 
-            <button
-              type="button"
-              data-testid="videoradar-batch-new-videos-btn"
-              onClick={() => void handleBatchNewVideos()}
-              disabled={isBatchingMore}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded-[6px] bg-[#E89D3C] text-[#0B0E11] font-body text-[13px] font-semibold hover:opacity-90 disabled:opacity-60 transition-opacity duration-[120ms] whitespace-nowrap cursor-pointer"
-            >
-              {isBatchingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{isBatchingMore ? 'Batching…' : 'Batch New Videos'}</span>
-            </button>
-          </div>
-        </section>
-
-        {/* Credit-Safe Universal Search Bar + Fresh Mix Sort Pills */}
-        <section
-          aria-label="Universal Search and Fresh Mix Controls"
-          className="flex flex-col gap-3 pb-4 border-b border-[#222B35] min-w-0 max-w-full"
-        >
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
-            {/* Universal Search Form */}
+          {/* Single Slim Dark-Room Control Bar */}
+          <section
+            aria-label="VideoRadar search and controls"
+            data-testid="videoradar-slim-control-bar"
+            className="flex-1 flex items-center gap-1.5 sm:gap-2 rounded-xl border border-white/[0.08] bg-[#111419] p-1.5 sm:p-2 min-w-0 max-w-full"
+          >
+            {/* 1. Search Input + Submit */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -2395,490 +2455,372 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
                   live: true,
                 });
               }}
-              className="flex-1 min-w-0 flex flex-col gap-2"
+              className="flex-1 min-w-0 flex items-center gap-1.5"
             >
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="relative flex-1 min-w-0">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#8D99A6]" />
-                  <input
-                    type="text"
-                    data-testid="videoradar-universal-search-input"
-                    value={universalQuery}
-                    onChange={(e) => setUniversalQuery(e.target.value)}
-                    placeholder="Search any topic, brand, @creator, #hashtag, or audio link..."
-                    aria-label="Universal Search across topics, creators, hashtags, or audio"
-                    className="w-full min-w-0 rounded-[8px] border border-[#222B35] bg-[#13181E] pl-9 pr-8 py-2 text-base sm:text-[13px] text-[#F3F5F7] placeholder:text-[#8D99A6] focus:border-[#E89D3C] focus:outline-none"
-                  />
-                  {universalQuery && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUniversalQuery('');
-                        setLocalPreview(null);
-                      }}
-                      aria-label="Clear search query"
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8D99A6] hover:text-[#F3F5F7] cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
+              <div className="relative flex-1 min-w-0">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#71717A]" />
+                <input
+                  type="text"
+                  data-testid="videoradar-universal-search-input"
+                  value={universalQuery}
+                  onChange={(e) => setUniversalQuery(e.target.value)}
+                  placeholder="Search topics, @creators, #tags…"
+                  aria-label="Universal Search across topics, creators, hashtags, or audio"
+                  className="w-full min-w-0 min-h-[38px] sm:min-h-[36px] rounded-lg border border-white/[0.08] bg-[#0B0D10] pl-8 pr-7 py-1.5 text-base sm:text-sm text-[#F8FAFC] placeholder:text-[#71717A] focus:border-[#F59E0B] focus:outline-none"
+                />
+                {universalQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUniversalQuery('');
+                      setLocalPreview(null);
+                    }}
+                    aria-label="Clear search query"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#71717A] hover:text-[#F8FAFC] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
 
+              {universalQuery.trim().length > 0 && (
                 <button
                   type="submit"
                   data-testid="videoradar-universal-search-submit"
-                  disabled={(isLoadingInitial && activeMode === 'search') || !universalQuery.trim()}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-[8px] bg-[#123138] border border-[#1D4D57] hover:border-[#E89D3C] text-[#F3F5F7] font-body text-[12px] font-semibold disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  disabled={isLoadingInitial && activeMode === 'search'}
+                  aria-label="Search VideoRadar"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-lg bg-[#0B0D10] border border-white/[0.1] hover:border-[#F59E0B] text-xs font-semibold text-[#F8FAFC] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {isLoadingInitial && activeMode === 'search' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E89D3C]" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F59E0B]" />
                   ) : (
-                    <Search className="w-3.5 h-3.5 text-[#E89D3C]" />
+                    <Search className="w-3.5 h-3.5 text-[#F59E0B]" />
                   )}
-                  <span>Search</span>
+                  <span className="hidden md:inline">Search</span>
                 </button>
-              </div>
-
-              {/* Scope Pills + 0-Credit Live Banner */}
-              <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
-                <div
-                  className="flex flex-wrap items-center gap-1.5"
-                  role="group"
-                  aria-label="Search scope"
-                >
-                  {UNIVERSAL_SEARCH_SCOPES.map((s) => {
-                    const isSelected = universalScope === s.id;
-                    return (
-                      <button
-                        key={s.id}
-                        type="button"
-                        data-testid={`videoradar-scope-pill-${s.id}`}
-                        aria-pressed={isSelected}
-                        onClick={() => setUniversalScope(s.id)}
-                        className={`relative px-2.5 py-1 rounded-[6px] border font-body text-[11px] font-medium transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'bg-[#123138] border-[#1D4D57] text-[#F3F5F7]'
-                            : 'bg-[#13181E] border-[#222B35] text-[#8D99A6] hover:text-[#F3F5F7]'
-                        }`}
-                      >
-                        {s.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {localPreview && localPreview.query === universalQuery.trim() && (
-                  <div
-                    data-testid="videoradar-local-preview-banner"
-                    className="inline-flex flex-wrap items-center gap-2 rounded-[6px] border border-[#222B35] bg-[#13181E] px-2.5 py-1 text-[11px] text-[#8D99A6]"
-                  >
-                    <span className="font-mono tabular-nums text-[#F3F5F7]">
-                      {localPreview.cachedCount} cached{' '}
-                      {localPreview.cachedCount === 1 ? 'match' : 'matches'}
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="videoradar-search-live-btn"
-                      disabled={isLoadingInitial && activeMode === 'search'}
-                      onClick={() =>
-                        submitUniversalSearch(universalQuery, universalScope, {
-                          live: true,
-                        })
-                      }
-                      className="font-semibold text-[#E89D3C] hover:underline cursor-pointer"
-                    >
-                      Search Live Instagram
-                    </button>
-                  </div>
-                )}
-              </div>
+              )}
             </form>
 
-            {/* Fresh Mix Sort Pills & ↻ Shuffle */}
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <div
-                data-testid="videoradar-sort-pills"
-                className="inline-flex flex-wrap items-center p-1 rounded-[8px] bg-[#13181E] border border-[#222B35] gap-1 max-w-full"
-                role="group"
-                aria-label="Feed sort order"
-              >
-                {PRIMARY_SORT_PILLS.map((pill) => {
-                  const isSelected = sortBy === pill.value;
-                  return (
-                    <button
-                      key={pill.value}
-                      type="button"
-                      data-testid={`videoradar-sort-pill-${pill.value}`}
-                      aria-pressed={isSelected}
-                      onClick={() => handleSortChange(pill.value)}
-                      className={`relative px-2.5 py-1 rounded-[6px] font-body text-[11px] font-medium transition-colors duration-[120ms] whitespace-nowrap cursor-pointer ${
-                        isSelected ? 'text-[#F3F5F7]' : 'text-[#8D99A6] hover:text-[#F3F5F7]'
-                      }`}
-                    >
-                      {isSelected && (
-                        <motion.span
-                          layoutId="videoradar-sort-pill-bg"
-                          transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                          className="absolute inset-0 rounded-[6px] bg-[#123138] border border-[#1D4D57]"
-                        />
-                      )}
-                      <span className="relative z-10 inline-flex items-center gap-1">
-                        {pill.value === 'fresh_mix' && (
-                          <Sparkles className="w-3 h-3 text-[#E89D3C]" />
-                        )}
-                        {pill.label}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+            {/* 2. Filters Button with Tungsten Amber Active Count Badge */}
+            <button
+              ref={filtersToggleBtnRef}
+              type="button"
+              data-testid="videoradar-filters-btn"
+              onClick={() => setShowFiltersPanel((v) => !v)}
+              aria-expanded={showFiltersPanel}
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showFiltersPanel || activeFilterCount > 0
+                  ? 'bg-[#0B0D10] border-[#F59E0B]/45 text-[#F8FAFC]'
+                  : 'bg-[#0B0D10] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC] hover:border-white/[0.2]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-[#F59E0B]" />
+              <span>Filters</span>
+              {activeFilterCount > 0 && (
+                <span
+                  data-testid="videoradar-filters-count-badge"
+                  className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/40 font-mono uppercase text-[11px] tabular-nums leading-none"
+                >
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
 
+            {/* 3. Batch New Button */}
+            <button
+              type="button"
+              data-testid="videoradar-batch-new-videos-btn"
+              onClick={() => void handleBatchNewVideos()}
+              disabled={isBatchingMore}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[36px] px-2.5 sm:px-3.5 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[#0B0D10] text-xs font-semibold disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isBatchingMore && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+              <span>{isBatchingMore ? 'Batching…' : 'Batch New'}</span>
+            </button>
+          </section>
+        </div>
+
+        {/* On-Demand Collapsible Filters Drawer (Mobile Portal Sheet / Desktop Popover) */}
+        <VideoRadarFiltersDrawer
+          isOpen={showFiltersPanel}
+          onClose={() => setShowFiltersPanel(false)}
+          toggleButtonRef={filtersToggleBtnRef}
+          activeFilterCount={activeFilterCount}
+          hasActiveFilters={hasActiveFilters}
+          onResetFilters={handleResetFilters}
+          activeNicheLabel={activeNicheLabel}
+          primaryNicheLabel={radarStatus?.nicheLabel || defaultNicheLabel}
+          savedTopics={savedTopics}
+          onSelectNiche={(label) => {
+            setActiveNicheLabel(label);
+            setFeedMode('discover');
+            setActiveTab('all');
+          }}
+          onSetPrimaryNiche={(label) => void handleSetPrimaryNiche(label)}
+          onDeleteTopic={(topicKey) => {
+            setSavedTopics((prev) => {
+              const next = prev.filter((t) => t.key !== topicKey);
+              persistSavedTopics(next);
+              return next;
+            });
+            if (normalizeNicheKey(activeNicheLabel) === topicKey) {
+              setActiveNicheLabel('');
+            }
+          }}
+          onOpenNewTopicModal={() => {
+            setNicheModalError(null);
+            setShowScoutNicheModal(true);
+          }}
+          activeTab={activeTab}
+          activeMode={activeMode}
+          minViews={minViews}
+          onMinViewsChange={handleMinViewsChange}
+          qualityViewOptions={QUALITY_VIEW_PILL_OPTIONS}
+          universalScope={universalScope}
+          onScopeChange={setUniversalScope}
+          scopeOptions={UNIVERSAL_SEARCH_SCOPES}
+          sortBy={sortBy}
+          onSortChange={handleSortChange}
+          sortOptions={SORT_OPTIONS}
+          onShuffleFreshMix={handleShuffleFreshMix}
+          unseenRemaining={unseenRemaining}
+          keywordInput={keywordInput}
+          onKeywordInputChange={setKeywordInput}
+          minOutlier={minOutlier}
+          onMinOutlierChange={setMinOutlier}
+          maxOutlier={maxOutlier}
+          onMaxOutlierChange={setMaxOutlier}
+          postedWithinDays={postedWithinDays}
+          onPostedWithinDaysChange={setPostedWithinDays}
+          postedWithinOptions={POSTED_WITHIN_OPTIONS}
+          minEngagement={minEngagement}
+          onMinEngagementChange={setMinEngagement}
+          maxEngagement={maxEngagement}
+          onMaxEngagementChange={setMaxEngagement}
+          displayedCreators={displayedCreators}
+          selectedChannels={selectedChannels}
+          onToggleChannelSelection={toggleChannelSelection}
+          onUntrackChannel={(e, handle) => void handleUntrackChannel(e, handle)}
+          onOpenAddUrlModal={() => {
+            setUrlModalError(null);
+            setShowAddUrlModal(true);
+          }}
+          onOpenTrackChannelModal={() => {
+            setChannelModalError(null);
+            setShowTrackChannelModal(true);
+          }}
+          missingCoverCount={missingCoverShortcodes.length}
+          isRepairingCovers={isRepairingCovers}
+          onRepairMissingCovers={() => void handleRepairMissingCovers()}
+        />
+
+        {/* First Video Guided Pin-1-Reel Helper Hint */}
+        {showPinReelHint && (
+          <div
+            data-testid="pin-reel-helper-hint"
+            className="flex items-center justify-between gap-2.5 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-2 text-xs text-[#F8FAFC]"
+          >
+            <span className="truncate">
+              Tap <strong className="text-[#F59E0B] font-semibold">Adapt in Studio</strong> on
+              any Reel to pin it to your AI Agent.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setShowPinReelHint(false);
+                setHighlightFirstAdapt(false);
+              }}
+              aria-label="Dismiss helper hint"
+              className="inline-flex items-center justify-center w-6 h-6 rounded-md text-[#A1A1AA] hover:text-[#F8FAFC] cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Contextual Zero-Credit Local Preview / Active Search / Matched Creators */}
+        {localPreview && localPreview.query === universalQuery.trim() && (
+          <div
+            data-testid="videoradar-local-preview-banner"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#111419] px-3 py-2 text-xs text-[#A1A1AA]"
+          >
+            <span className="font-mono tabular-nums text-[#F8FAFC]">
+              {localPreview.cachedCount} cached{' '}
+              {localPreview.cachedCount === 1 ? 'match' : 'matches'}
+            </span>
+            <button
+              type="button"
+              data-testid="videoradar-search-live-btn"
+              disabled={isLoadingInitial && activeMode === 'search'}
+              onClick={() =>
+                submitUniversalSearch(universalQuery, universalScope, {
+                  live: true,
+                })
+              }
+              className="font-semibold text-[#F59E0B] hover:underline cursor-pointer"
+            >
+              Search Live Instagram
+            </button>
+          </div>
+        )}
+
+        {activeMode === 'search' && activeSearchQuery && (
+          <div
+            data-testid="videoradar-active-search-bar"
+            className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-[#111419] border border-white/[0.08] px-3 py-2"
+          >
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+              <span className="font-body text-xs text-[#F8FAFC] truncate">
+                Search:{' '}
+                <strong className="text-[#F59E0B]">&ldquo;{activeSearchQuery}&rdquo;</strong>
+              </span>
+              {activeSearchMeta && (
+                <span
+                  data-testid={
+                    activeSearchMeta.source === 'local_cache'
+                      ? 'videoradar-active-local-info'
+                      : 'videoradar-active-live-info'
+                  }
+                  className={`inline-flex items-center gap-2 font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0D10] border tabular-nums ${
+                    activeSearchMeta.source === 'live_instagram'
+                      ? 'border-[#38B27A]/50 text-[#38B27A]'
+                      : 'border-white/[0.08] text-[#A1A1AA]'
+                  }`}
+                >
+                  {formatSearchSourceBannerText({
+                    source: activeSearchMeta.source,
+                    shownCount: reels.length,
+                    totalMatching: activeSearchMeta.totalMatching,
+                    query: activeSearchQuery,
+                    newlyAddedCount: activeSearchMeta.newlyAddedCount,
+                    livePageShown: activeSearchMeta.livePageShown,
+                    liveCount: activeSearchMeta.liveCount,
+                    localCount: activeSearchMeta.localCount,
+                    lane: activeSearchMeta.lane,
+                  })}
+                </span>
+              )}
+              {searchOriginRef.current === 'universal' && hasMoreSearch && (
+                <button
+                  type="button"
+                  data-testid="videoradar-pull-fresh-batch-btn"
+                  disabled={isLoadingInitial || isLoadingMore}
+                  onClick={() => {
+                    if (reels.length > 0) {
+                      void loadMore({ manual: true });
+                    } else {
+                      void executeUniversalSearch(activeSearchQuery, universalScope, {
+                        live: true,
+                        allowAutoLive: true,
+                        laneState: laneStateRef.current,
+                        excludeShortcodes: [],
+                      });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0B0D10] border border-[#F59E0B]/60 hover:bg-[#F59E0B] text-[#F59E0B] hover:text-[#0B0D10] text-[11px] font-semibold disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {(isLoadingInitial || isLoadingMore) && (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  )}
+                  <span>↻ Pull Fresh Batch</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
-                data-testid="videoradar-shuffle-btn"
-                onClick={handleShuffleFreshMix}
-                title="Reshuffle unseen mix from library (0 credits)"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] bg-[#13181E] border border-[#222B35] hover:border-[#E89D3C] text-[#F3F5F7] font-body text-[12px] font-medium transition-colors whitespace-nowrap cursor-pointer"
+                data-testid="videoradar-back-to-fresh-mix-btn"
+                onClick={handleExitSearchMode}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0B0D10] border border-white/[0.08] hover:border-[#F59E0B] text-[#F8FAFC] text-[11px] font-medium cursor-pointer"
               >
-                <Shuffle className="w-3.5 h-3.5 text-[#E89D3C]" />
-                <span>Shuffle</span>
+                <ArrowLeft className="w-3 h-3" />
+                <span>Back to Fresh Mix</span>
               </button>
-
-              {sortBy === 'fresh_mix' &&
-                activeMode === 'feed' &&
-                typeof unseenRemaining === 'number' && (
-                  <span
-                    data-testid="videoradar-unseen-badge"
-                    className="font-mono text-[11px] text-[#38B27A] tabular-nums"
-                  >
-                    {unseenRemaining} unseen
-                  </span>
-                )}
+              <button
+                type="button"
+                data-testid="videoradar-save-search-niche-btn"
+                onClick={() => {
+                  upsertSavedTopic(activeSearchQuery);
+                  showToast(`Saved "${activeSearchQuery}" as a Niche Tab in Filters.`);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0B0D10] border border-white/[0.08] hover:border-[#38B27A] text-[#38B27A] text-[11px] font-medium cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Save as Niche Tab</span>
+              </button>
             </div>
           </div>
+        )}
 
-          {/* Active Search Source Transparency Banner */}
-          {activeMode === 'search' && activeSearchQuery && (
-            <div
-              data-testid="videoradar-active-search-bar"
-              className="flex flex-wrap items-center justify-between gap-2.5 rounded-[8px] bg-[#123138]/75 border border-[#1D4D57] px-3 py-2"
-            >
-              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                <span className="font-body text-[12px] text-[#F3F5F7] truncate">
-                  Search:{' '}
-                  <strong className="text-[#E89D3C]">&ldquo;{activeSearchQuery}&rdquo;</strong>
-                </span>
-                {activeSearchMeta && (
-                  <span
-                    data-testid={
-                      activeSearchMeta.source === 'local_cache'
-                        ? 'videoradar-active-local-info'
-                        : 'videoradar-active-live-info'
-                    }
-                    className={`inline-flex items-center gap-2 font-mono text-[11px] px-2.5 py-0.5 rounded-[4px] bg-[#0B0E11] border tabular-nums ${
-                      activeSearchMeta.source === 'live_instagram'
-                        ? 'border-[#38B27A]/50 text-[#38B27A]'
-                        : 'border-[#222B35] text-[#8D99A6]'
-                    }`}
-                  >
-                    {formatSearchSourceBannerText({
-                      source: activeSearchMeta.source,
-                      shownCount: reels.length,
-                      totalMatching: activeSearchMeta.totalMatching,
-                      query: activeSearchQuery,
-                      newlyAddedCount: activeSearchMeta.newlyAddedCount,
-                      livePageShown: activeSearchMeta.livePageShown,
-                      liveCount: activeSearchMeta.liveCount,
-                      localCount: activeSearchMeta.localCount,
-                      lane: activeSearchMeta.lane,
-                    })}
-                  </span>
-                )}
-                {searchOriginRef.current === 'universal' && hasMoreSearch && (
-                  <button
-                    type="button"
-                    data-testid="videoradar-pull-fresh-batch-btn"
-                    disabled={isLoadingInitial || isLoadingMore}
-                    onClick={() => {
-                      if (reels.length > 0) {
-                        void loadMore({ manual: true });
-                      } else {
-                        void executeUniversalSearch(activeSearchQuery, universalScope, {
-                          live: true,
-                          allowAutoLive: true,
-                          laneState: laneStateRef.current,
-                          excludeShortcodes: [],
-                        });
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-[#0B0E11] border border-[#E89D3C]/70 hover:bg-[#E89D3C] text-[#E89D3C] hover:text-[#0B0E11] font-body text-[11px] font-semibold disabled:opacity-50 transition-colors cursor-pointer"
-                  >
-                    {(isLoadingInitial || isLoadingMore) && (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    )}
-                    <span>↻ Pull Fresh Batch</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  data-testid="videoradar-back-to-fresh-mix-btn"
-                  onClick={handleExitSearchMode}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-[#0B0E11] border border-[#222B35] hover:border-[#E89D3C] text-[#F3F5F7] font-body text-[11px] font-medium cursor-pointer"
+        {activeSearchQuery && matchedCreators.length > 0 && (
+          <div
+            data-testid="videoradar-matched-creators-strip"
+            className="flex items-center gap-2.5 overflow-x-auto pb-1 max-w-full [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+          >
+            {matchedCreators.map((c) => {
+              const safeAvatar = getSafeR2MediaUrl(c.avatar_url);
+              const handleLower = c.handle.trim().replace(/^@+/, '').toLowerCase();
+              const isTracked = trackedHandlesSet.has(handleLower);
+              const isPreviewing = previewingCreatorHandle === handleLower;
+              const initials = c.handle.slice(0, 2).toUpperCase();
+              const followerCount =
+                typeof c.followers === 'number' ? c.followers : c.followers_count || 0;
+              const hasDistinctFullName =
+                Boolean(c.full_name) &&
+                c.full_name!.trim().toLowerCase() !== c.handle.trim().toLowerCase();
+              return (
+                <div
+                  key={c.handle}
+                  className="shrink-0 flex items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#111419] px-3 py-2"
                 >
-                  <ArrowLeft className="w-3 h-3" />
-                  <span>Back to Fresh Mix</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="videoradar-save-search-niche-btn"
-                  onClick={() => {
-                    upsertSavedTopic(activeSearchQuery);
-                    showToast(`Saved "${activeSearchQuery}" as a Niche Tab in your topic menu.`);
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-[#0B0E11] border border-[#222B35] hover:border-[#38B27A] text-[#38B27A] font-body text-[11px] font-medium cursor-pointer"
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>Save as Niche Tab</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Matched Creators Strip (Universal Search Creator matches) */}
-          {activeSearchQuery && matchedCreators.length > 0 && (
-            <div
-              data-testid="videoradar-matched-creators-strip"
-              className="flex items-center gap-2.5 overflow-x-auto pb-1 max-w-full"
-            >
-              {matchedCreators.map((c) => {
-                const safeAvatar = getSafeR2MediaUrl(c.avatar_url);
-                const handleLower = c.handle.toLowerCase();
-                const isTracked = trackedHandlesSet.has(handleLower) || Boolean(c.is_tracked);
-                const isPreviewing = previewingCreatorHandle === handleLower;
-                const initials = c.handle.slice(0, 2).toUpperCase();
-                const followerCount =
-                  typeof c.followers === 'number' ? c.followers : c.followers_count || 0;
-                const hasDistinctFullName =
-                  Boolean(c.full_name) &&
-                  c.full_name!.trim().toLowerCase() !== c.handle.trim().toLowerCase();
-                return (
-                  <div
-                    key={c.handle}
-                    className="shrink-0 flex items-center gap-2.5 rounded-[10px] border border-[#222B35] bg-[#13181E] px-3 py-2"
-                  >
-                    {safeAvatar ? (
-                      <img
-                        src={safeAvatar}
-                        alt={`@${c.handle}`}
-                        className="w-8 h-8 rounded-full object-cover border border-[#222B35] shrink-0"
-                      />
-                    ) : (
-                      <div className="w-8 h-8 rounded-full bg-[#123138] border border-[#1D4D57] flex items-center justify-center font-mono text-[11px] font-semibold text-[#F3F5F7] shrink-0">
-                        {initials}
-                      </div>
-                    )}
-                    <div className="min-w-0 max-w-[165px]">
-                      <div className="font-body text-[12px] font-semibold text-[#F3F5F7] truncate">
-                        @{c.handle}
-                      </div>
-                      <div className="font-mono text-[10px] text-[#8D99A6] truncate">
-                        {hasDistinctFullName ? `${c.full_name} · ` : ''}
-                        {followerCount > 0
-                          ? `${formatCompactMetric(followerCount)} followers`
-                          : 'Creator'}
-                      </div>
+                  {safeAvatar ? (
+                    <img
+                      src={safeAvatar}
+                      alt={`@${c.handle}`}
+                      className="w-8 h-8 rounded-full object-cover border border-white/[0.08] shrink-0"
+                    />
+                  ) : (
+                    <div className="w-8 h-8 rounded-full bg-[#0B0D10] border border-white/[0.1] flex items-center justify-center font-mono text-[11px] font-semibold text-[#F8FAFC] shrink-0">
+                      {initials}
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={isPreviewing}
-                        onClick={() => void handlePreviewCreatorReels(c.handle)}
-                        className="px-2 py-1 rounded-[6px] bg-[#0B0E11] border border-[#222B35] hover:border-[#E89D3C] text-[11px] font-medium text-[#F3F5F7] disabled:opacity-50 cursor-pointer"
-                      >
-                        {isPreviewing ? 'Loading…' : 'Preview Reels'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => void handleQuickToggleTrackCreator(c.handle, e)}
-                        className={`px-2 py-1 rounded-[6px] border text-[11px] font-medium cursor-pointer ${
-                          isTracked
-                            ? 'bg-[#123138] border-[#38B27A]/60 text-[#38B27A]'
-                            : 'bg-[#0B0E11] border-[#222B35] hover:border-[#1D4D57] text-[#F3F5F7]'
-                        }`}
-                      >
-                        {isTracked ? '✓ Tracking' : '+ Track'}
-                      </button>
+                  )}
+                  <div className="min-w-0 max-w-[165px]">
+                    <div className="font-body text-xs font-semibold text-[#F8FAFC] truncate">
+                      @{c.handle}
+                    </div>
+                    <div className="font-mono text-[10px] text-[#8D99A6] truncate">
+                      {hasDistinctFullName ? `${c.full_name} · ` : ''}
+                      {followerCount > 0
+                        ? `${formatCompactMetric(followerCount)} followers`
+                        : 'Creator'}
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* Collapsible Filters & Sort Popover Drawer (when toggled) */}
-        {showFiltersPanel && (
-          <section className="bg-[#13181E] border border-[#222B35] rounded-[10px] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            <div>
-              <label className="block font-label text-[11px] font-bold uppercase tracking-[0.08em] text-[#8D99A6] mb-1.5">
-                KEYWORD SEARCH
-              </label>
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#8D99A6]" />
-                <input
-                  type="text"
-                  value={keywordInput}
-                  onChange={(e) => setKeywordInput(e.target.value)}
-                  placeholder="Captions & titles…"
-                  className="w-full rounded-[6px] border border-[#222B35] bg-[#0B0E11] pl-8 pr-2.5 py-1.5 text-[12px] text-[#F3F5F7] placeholder:text-[#8D99A6] focus:border-[#E89D3C] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-label text-[11px] font-bold uppercase tracking-[0.08em] text-[#8D99A6] mb-1.5">
-                SORT ORDER
-              </label>
-              <select
-                aria-label="Sort videos by"
-                value={sortBy}
-                onChange={(e) => handleSortChange(e.target.value as ReelsFeedSortOption)}
-                className="w-full rounded-[6px] border border-[#222B35] bg-[#0B0E11] px-2.5 py-1.5 text-[12px] text-[#F3F5F7] focus:border-[#E89D3C] focus:outline-none"
-              >
-                {SORT_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block font-label text-[11px] font-bold uppercase tracking-[0.08em] text-[#8D99A6] mb-1.5">
-                OUTLIER RANGE (X)
-              </label>
-              <div className="grid grid-cols-2 gap-1.5">
-                <input
-                  type="number"
-                  min="0"
-                  step="0.5"
-                  value={minOutlier}
-                  onChange={(e) => setMinOutlier(e.target.value)}
-                  placeholder="Min (2)"
-                  className="w-full rounded-[6px] border border-[#222B35] bg-[#0B0E11] px-2 py-1.5 text-[12px] font-mono text-[#F3F5F7] placeholder:text-[#8D99A6] focus:border-[#E89D3C] focus:outline-none"
-                />
-                <input
-                  type="number"
-                  min="0"
-                  step="0.5"
-                  value={maxOutlier}
-                  onChange={(e) => setMaxOutlier(e.target.value)}
-                  placeholder="Max"
-                  className="w-full rounded-[6px] border border-[#222B35] bg-[#0B0E11] px-2 py-1.5 text-[12px] font-mono text-[#F3F5F7] placeholder:text-[#8D99A6] focus:border-[#E89D3C] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-label text-[11px] font-bold uppercase tracking-[0.08em] text-[#8D99A6] mb-1.5">
-                POSTED WITHIN
-              </label>
-              <select
-                value={postedWithinDays === '' ? '' : String(postedWithinDays)}
-                onChange={(e) => setPostedWithinDays(e.target.value ? Number(e.target.value) : '')}
-                className="w-full rounded-[6px] border border-[#222B35] bg-[#0B0E11] px-2.5 py-1.5 text-[12px] text-[#F3F5F7] focus:border-[#E89D3C] focus:outline-none"
-              >
-                {POSTED_WITHIN_OPTIONS.map((opt) => (
-                  <option key={opt.label} value={opt.days === '' ? '' : String(opt.days)}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex flex-col justify-between gap-2">
-              <div className="flex items-center justify-between">
-                <span className="font-label text-[11px] font-bold uppercase tracking-[0.08em] text-[#8D99A6]">
-                  MIN ENGAGEMENT %
-                </span>
-                {hasActiveFilters && (
-                  <button
-                    type="button"
-                    onClick={handleResetFilters}
-                    className="inline-flex items-center gap-1 text-[11px] text-[#E89D3C] hover:underline cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    Reset
-                  </button>
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.5"
-                  value={minEngagement}
-                  onChange={(e) => setMinEngagement(e.target.value)}
-                  placeholder="Min %"
-                  className="w-full rounded-[6px] border border-[#222B35] bg-[#0B0E11] px-2 py-1.5 text-[12px] font-mono text-[#F3F5F7] placeholder:text-[#8D99A6] focus:border-[#E89D3C] focus:outline-none"
-                />
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.5"
-                  value={maxEngagement}
-                  onChange={(e) => setMaxEngagement(e.target.value)}
-                  placeholder="Max %"
-                  className="w-full rounded-[6px] border border-[#222B35] bg-[#0B0E11] px-2 py-1.5 text-[12px] font-mono text-[#F3F5F7] placeholder:text-[#8D99A6] focus:border-[#E89D3C] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            {displayedCreators.length > 0 && (
-              <div className="sm:col-span-2 lg:col-span-5 pt-2 border-t border-[#222B35] flex flex-wrap items-center gap-1.5">
-                <span className="font-label text-[11px] font-bold uppercase tracking-[0.08em] text-[#8D99A6] mr-1">
-                  CHANNELS ({displayedCreators.length}):
-                </span>
-                {displayedCreators.slice(0, 18).map((c) => {
-                  const handleLower = c.handle.toLowerCase();
-                  const selected = selectedChannels.includes(handleLower);
-                  return (
-                    <span
-                      key={c.handle}
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] ${
-                        selected
-                          ? 'bg-[#123138] border-[#1D4D57] text-[#F3F5F7]'
-                          : 'bg-[#0B0E11] border-[#222B35] text-[#8D99A6]'
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isPreviewing}
+                      onClick={() => void handlePreviewCreatorReels(c.handle)}
+                      className="px-2 py-1 rounded-md bg-[#0B0D10] border border-white/[0.08] hover:border-[#F59E0B] text-[11px] font-medium text-[#F8FAFC] disabled:opacity-50 cursor-pointer"
+                    >
+                      {isPreviewing ? 'Loading…' : 'Preview Reels'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => void handleQuickToggleTrackCreator(c.handle, e)}
+                      className={`px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                        isTracked
+                          ? 'bg-[#123138] border-[#38B27A]/60 text-[#38B27A]'
+                          : 'bg-[#0B0D10] border-white/[0.08] hover:border-[#F59E0B]/50 text-[#F8FAFC]'
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => toggleChannelSelection(c.handle)}
-                        className="hover:text-[#F3F5F7] cursor-pointer"
-                      >
-                        @{c.handle}
-                      </button>
-                      {c.is_tracked && (
-                        <button
-                          type="button"
-                          onClick={(e) => void handleUntrackChannel(e, c.handle)}
-                          aria-label={`Untrack @${c.handle}`}
-                          className="text-[#8D99A6] hover:text-[#E04F4F] cursor-pointer"
-                        >
-                          <X className="w-2.5 h-2.5" />
-                        </button>
-                      )}
-                    </span>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+                      {isTracked ? '✓ Tracking' : '+ Track'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
 
         {/* Inline Toast */}
@@ -2896,6 +2838,15 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
           </div>
         )}
 
+        {/* Unified Vertical Feed Container (scrolls inside WorkspaceShell primary scroller) */}
+        <div
+          data-testid="videoradar-scroll-container"
+          className={
+            initialMode === 'feed'
+              ? 'w-full space-y-4 pb-[calc(96px+env(safe-area-inset-bottom))] md:pb-8'
+              : ''
+          }
+        >
         {/* 4-Column 9:16 Video Grid (20px gap) */}
         {shouldRenderVideoRadarSkeletons(isLoadingInitial, reels.length) ? (
           <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
@@ -2904,7 +2855,7 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
                 key={idx}
                 className="overflow-hidden rounded-[10px] border border-[#222B35] bg-[#13181E]"
               >
-                <div className="aspect-[9/16] w-full shimmer-skeleton" />
+                <div className="h-[42dvh] max-h-[360px] sm:h-auto sm:max-h-none sm:aspect-[9/16] w-full shimmer-skeleton" />
                 <div className="p-3 space-y-2">
                   <div className="h-3.5 w-4/5 shimmer-skeleton rounded" />
                   <div className="h-3 w-1/2 shimmer-skeleton rounded" />
@@ -2949,6 +2900,55 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
               <RefreshCw className="h-3.5 w-3.5" />
               Try again
             </button>
+          </div>
+        ) : reels.length === 0 && initialMode === 'feed' && feedMode === 'for_you' && !activeSearchQuery ? (
+          <div
+            data-testid="videoradar-for-you-empty-state"
+            className="rounded-xl border border-white/[0.08] bg-[#111419] p-8 text-center"
+          >
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-white/[0.08] bg-[#0B0D10] text-[#F59E0B]">
+              <UserPlus className="h-5 w-5" />
+            </div>
+            <h3 className="mt-4 text-[15px] font-semibold text-[#F8FAFC]">
+              {trackedHandles.length === 0
+                ? 'Your For You feed is ready for your tracked creators'
+                : 'No recent Reels from your tracked creators match these filters'}
+            </h3>
+            <p className="mt-1.5 mx-auto max-w-md text-[13px] leading-relaxed text-[#A1A1AA]">
+              {trackedHandles.length === 0
+                ? 'Track creators you want to study and every new Reel they post will appear right here.'
+                : 'Try clearing active filters or browse fresh niche Reels in Discover.'}
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                data-testid="videoradar-for-you-browse-discover-btn"
+                onClick={() => handleSelectFeedMode('discover')}
+                className="inline-flex items-center gap-1.5 min-h-[40px] rounded-lg bg-[#F59E0B] hover:bg-amber-400 px-4 py-2 text-xs font-semibold text-[#0B0D10] transition-colors cursor-pointer"
+              >
+                <Compass className="h-3.5 w-3.5" />
+                Browse Discover
+              </button>
+              <button
+                type="button"
+                data-testid="videoradar-for-you-track-channel-btn"
+                onClick={() => setShowTrackChannelModal(true)}
+                className="inline-flex items-center gap-1.5 min-h-[40px] rounded-lg bg-[#0B0D10] border border-white/[0.1] hover:border-[#F59E0B]/50 px-4 py-2 text-xs font-medium text-[#F8FAFC] transition-colors cursor-pointer"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                + Track Channel
+              </button>
+              {hasActiveFilters && trackedHandles.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] rounded-lg bg-[#0B0D10] border border-white/[0.1] hover:border-[#F59E0B]/50 px-4 py-2 text-xs font-medium text-[#F8FAFC] transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset filters
+                </button>
+              )}
+            </div>
           </div>
         ) : reels.length === 0 ? (
           <div className="rounded-[10px] border border-dashed border-[#222B35] bg-[#13181E] p-10 text-center">
@@ -3061,7 +3061,7 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
             <section
               aria-label="Outlier Reels Grid"
               data-testid="videoradar-reels-grid"
-              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5"
             >
               <AnimatePresence mode="popLayout">
                 {reels.map((reel, cardIdx) => {
@@ -3071,10 +3071,9 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
                     `/api/reels/${encodeURIComponent(reel.shortcode)}/thumb`;
                   const safeThumb =
                     rawSafeThumb && !failedThumbCodes[reel.shortcode] ? rawSafeThumb : null;
-                  const handleLower = (reel.creator_handle || '').toLowerCase();
+                  const handleLower = (reel.creator_handle || '').trim().replace(/^@+/, '').toLowerCase();
                   const creator = creatorsByHandle.get(handleLower);
-                  const isTracked =
-                    trackedHandlesSet.has(handleLower) || Boolean(creator?.is_tracked);
+                  const isTracked = trackedHandlesSet.has(handleLower);
                   const trendOnly = isTrendOnlyOutlier(reel.outlier_score);
                   const addedBoard = Boolean(addedToBoardCodes[reel.shortcode]);
 
@@ -3090,6 +3089,8 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
                         }
                       }}
                       data-shortcode={reel.shortcode}
+                      data-testid={`reel-card-${reel.shortcode}`}
+                      data-videoradar-first-card={cardIdx === 0 ? 'true' : undefined}
                       initial={{ opacity: 0, y: 12 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, scale: 0.92 }}
@@ -3098,199 +3099,162 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
                         delay: Math.min(cardIdx, 11) * 0.028,
                         ease: [0.16, 1, 0.3, 1],
                       }}
-                      onClick={() => openReelModal(reel)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          openReelModal(reel);
-                        }
-                      }}
-                      role="button"
-                      tabIndex={0}
-                      className="group bg-[#13181E]/95 border border-[#222B35] hover:border-[#E89D3C]/70 hover:-translate-y-0.5 hover:shadow-[0_12px_30px_rgba(0,0,0,0.4)] rounded-[10px] overflow-hidden flex flex-col transition-all duration-200 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#E89D3C]"
+                      className={`group bg-[#13181E]/95 border border-[#222B35] hover:border-[#E89D3C]/70 hover:shadow-[0_12px_30px_rgba(0,0,0,0.4)] rounded-[12px] overflow-hidden flex flex-col transition-all duration-200 ${
+                        initialMode === 'feed'
+                          ? 'snap-start scroll-mt-3 md:snap-align-none'
+                          : ''
+                      }`}
                     >
-                      {/* 9:16 Cover */}
-                      <div className="relative aspect-[9/16] bg-[#0B0E11] overflow-hidden">
-                        {safeThumb ? (
-                          <img
-                            src={safeThumb}
-                            alt={reel.title}
-                            loading="lazy"
-                            decoding="async"
-                            onError={() =>
-                              setFailedThumbCodes((prev) =>
-                                prev[reel.shortcode] ? prev : { ...prev, [reel.shortcode]: true }
-                              )
-                            }
-                            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 bg-gradient-to-b from-[#161D26] via-[#10151C] to-[#0B0E11] px-4 text-center">
-                            <div className="flex h-11 w-11 items-center justify-center rounded-full border border-[#222B35] bg-[#13181E]/90">
-                              <Film className="h-5 w-5 text-[#8D99A6]" />
-                            </div>
-                            <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-[#5B6773]">
-                              @{reel.creator_handle}
-                            </span>
-                          </div>
-                        )}
-
-                        {/* Top-left Outlier Badge + NEW Live Pull Badge */}
-                        <div className="absolute top-3 left-3 flex items-center gap-1.5 z-10">
-                          <span
-                            className={`px-2 py-0.5 rounded-full font-mono text-[11px] font-medium tabular-nums ${
-                              trendOnly
-                                ? 'bg-[#123138] border border-[#1D4D57] text-[#F3F5F7]'
-                                : 'bg-[#E89D3C] text-[#0B0E11]'
-                            }`}
-                          >
-                            {trendOnly
-                              ? 'TREND'
-                              : `${formatOutlierMultiplier(reel.outlier_score)} OUTLIER`}
-                          </span>
-                          {newShortcodes[reel.shortcode] && (
+                      {/* Phone-Fit Inline Video Frame (tapping toggles inline playback; never hijacks into modal) */}
+                      <VideoRadarInlineMedia
+                        reel={reel}
+                        safeThumb={safeThumb}
+                        isPlaying={playingReelId === reel.shortcode}
+                        isMuted={inlineMuted}
+                        onTogglePlay={handleToggleInlinePlay}
+                        onToggleMute={handleToggleInlineMute}
+                        onAutoPause={handleAutoPauseInline}
+                        onOpenDetails={openReelModal}
+                        onThumbError={handleThumbError}
+                        topLeftOverlay={
+                          <>
                             <span
-                              data-testid={`videoradar-new-badge-${reel.shortcode}`}
-                              className="px-2 py-0.5 rounded-full bg-[#38B27A] text-[#0B0E11] font-mono text-[10px] font-bold tracking-[0.04em]"
-                            >
-                              NEW
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Top-right Glass Action Buttons */}
-                        <div className="absolute top-3 right-3 flex items-center gap-1 z-10">
-                          <button
-                            type="button"
-                            data-testid={`videoradar-skip-btn-${reel.shortcode}`}
-                            onClick={(e) => void handleSkipReel(e, reel)}
-                            aria-label={`Hide and skip ${reel.title}`}
-                            title="Hide / Skip"
-                            className="inline-flex items-center justify-center w-7 h-7 rounded-[6px] border bg-[#0B0E11]/85 border-[#222B35] text-[#8D99A6] hover:text-[#E04F4F] hover:border-[#E04F4F]/60 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-all duration-[120ms] cursor-pointer"
-                          >
-                            <EyeOff className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => void handleQuickVaultToggle(e, reel)}
-                            aria-label={reel.vault_saved ? 'Remove from Vault' : 'Save to Vault'}
-                            title={reel.vault_saved ? 'Saved in Vault' : 'Save to Vault'}
-                            className={`inline-flex items-center justify-center w-7 h-7 rounded-[6px] border transition-colors duration-[120ms] cursor-pointer ${
-                              reel.vault_saved
-                                ? 'bg-[#123138] border-[#E89D3C] text-[#E89D3C]'
-                                : 'bg-[#0B0E11]/85 border-[#222B35] text-[#F3F5F7] hover:border-[#E89D3C]'
-                            }`}
-                          >
-                            {reel.vault_saved ? (
-                              <BookmarkCheck className="w-3.5 h-3.5" />
-                            ) : (
-                              <Bookmark className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => void handleQuickAddToBoard(e, reel)}
-                            className={`inline-flex items-center px-2 h-7 rounded-[6px] border font-mono text-[11px] font-medium transition-colors duration-[120ms] cursor-pointer ${
-                              addedBoard
-                                ? 'bg-[#123138] border-[#38B27A] text-[#38B27A]'
-                                : 'bg-[#0B0E11]/85 border-[#222B35] text-[#F3F5F7] hover:border-[#E89D3C]'
-                            }`}
-                          >
-                            {addedBoard ? '✓ Board' : '+ Board'}
-                          </button>
-                          <LinkToAgentButton
-                            variant="icon"
-                            testId={`radar-link-agent-${reel.shortcode}`}
-                            asset={{
-                              id: reel.shortcode,
-                              type: 'reel',
-                              title: reel.title || `@${reel.creator_handle}`,
-                              subtitle: `@${reel.creator_handle}${reel.views ? ` · ${formatCompactMetric(reel.views)} views` : ''}`,
-                              shortcode: reel.shortcode,
-                              thumbnail_url: `/api/reels/${encodeURIComponent(reel.shortcode)}/thumb`,
-                              payload: {
-                                creator_handle: reel.creator_handle,
-                                caption: reel.caption,
-                                views: reel.views,
-                                outlier_score: reel.outlier_score,
-                                transcript: reel.transcript,
-                                ai_breakdown: reel.ai_breakdown,
-                              },
-                            }}
-                          />
-                        </div>
-
-                        {/* Center Dark-Glass Play Button */}
-                        <span
-                          aria-hidden="true"
-                          className="opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 absolute inset-0 m-auto w-12 h-12 rounded-full bg-[#0B0E11]/85 border border-[#222B35] group-hover:border-[#E89D3C] text-[#F3F5F7] flex items-center justify-center transition-opacity duration-[120ms]"
-                        >
-                          <Play className="w-4 h-4 fill-[#F3F5F7]" />
-                        </span>
-                      </div>
-
-                      {/* Clean Dark Footer */}
-                      <div className="p-3 flex flex-col gap-2">
-                        <h2
-                          className="font-body text-[13px] leading-[18px] font-semibold text-[#F3F5F7] truncate"
-                          title={reel.title}
-                        >
-                          {reel.title}
-                        </h2>
-
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className="font-body text-[12px] text-[#8D99A6] truncate"
-                            title={`@${reel.creator_handle}`}
-                          >
-                            @{reel.creator_handle} · {formatRelativeReelAge(reel.posted_at)}
-                          </span>
-                          {reel.creator_handle && reel.creator_handle !== 'unknown' && (
-                            <button
-                              type="button"
-                              onClick={(e) =>
-                                void handleQuickToggleTrackCreator(reel.creator_handle, e)
-                              }
-                              data-testid={`card-track-creator-${reel.creator_handle}`}
-                              className={`px-2.5 py-0.5 rounded-full border font-body text-[11px] font-medium shrink-0 transition-colors duration-[120ms] cursor-pointer ${
-                                isTracked
-                                  ? 'bg-[#123138] border-[#38B27A]/60 text-[#38B27A]'
-                                  : 'bg-[#0B0E11] border-[#222B35] hover:border-[#1D4D57] text-[#F3F5F7]'
+                              className={`px-2 py-0.5 rounded-full font-mono text-[11px] font-semibold tabular-nums shadow-sm ${
+                                trendOnly
+                                  ? 'bg-[#123138]/95 border border-[#1D4D57] text-[#F3F5F7]'
+                                  : 'bg-[#E89D3C] text-[#0B0E11]'
                               }`}
                             >
-                              {isTracked ? '✓ Tracking' : '+ Track'}
+                              {trendOnly
+                                ? 'TREND'
+                                : `${formatOutlierMultiplier(reel.outlier_score)} OUTLIER`}
+                            </span>
+                            {newShortcodes[reel.shortcode] && (
+                              <span
+                                data-testid={`videoradar-new-badge-${reel.shortcode}`}
+                                className="px-2 py-0.5 rounded-full bg-[#38B27A] text-[#0B0E11] font-mono text-[10px] font-bold tracking-[0.04em]"
+                              >
+                                NEW
+                              </span>
+                            )}
+                          </>
+                        }
+                        topRightOverlay={
+                          <>
+                            <button
+                              type="button"
+                              data-testid={`videoradar-skip-btn-${reel.shortcode}`}
+                              onClick={(e) => void handleSkipReel(e, reel)}
+                              aria-label={`Hide and skip ${reel.title}`}
+                              title="Hide / Skip"
+                              className="inline-flex items-center justify-center w-7 h-7 rounded-[6px] border bg-[#0B0E11]/85 border-[#222B35] text-[#8D99A6] hover:text-[#E04F4F] hover:border-[#E04F4F]/60 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-all duration-[120ms] cursor-pointer"
+                            >
+                              <EyeOff className="w-3.5 h-3.5" />
                             </button>
-                          )}
+                            <button
+                              type="button"
+                              onClick={(e) => void handleQuickAddToBoard(e, reel)}
+                              className={`hidden sm:inline-flex items-center px-2 h-7 rounded-[6px] border font-mono text-[11px] font-medium transition-colors duration-[120ms] cursor-pointer ${
+                                addedBoard
+                                  ? 'bg-[#123138] border-[#38B27A] text-[#38B27A]'
+                                  : 'bg-[#0B0E11]/85 border-[#222B35] text-[#F3F5F7] hover:border-[#E89D3C]'
+                              }`}
+                            >
+                              {addedBoard ? '✓ Board' : '+ Board'}
+                            </button>
+                            <LinkToAgentButton
+                              variant="icon"
+                              testId={`radar-link-agent-${reel.shortcode}`}
+                              asset={{
+                                id: reel.shortcode,
+                                type: 'reel',
+                                title: reel.title || `@${reel.creator_handle}`,
+                                subtitle: `@${reel.creator_handle}${reel.views ? ` · ${formatCompactMetric(reel.views)} views` : ''}`,
+                                shortcode: reel.shortcode,
+                                thumbnail_url: `/api/reels/${encodeURIComponent(reel.shortcode)}/thumb`,
+                                payload: {
+                                  creator_handle: reel.creator_handle,
+                                  caption: reel.caption,
+                                  views: reel.views,
+                                  outlier_score: reel.outlier_score,
+                                  transcript: reel.transcript,
+                                  ai_breakdown: reel.ai_breakdown,
+                                },
+                              }}
+                            />
+                          </>
+                        }
+                      />
+
+                      {/* Compact Phone-Fit Card Footer (all stats & 3 actions visible in 1 phone screen) */}
+                      <div className="p-2.5 sm:p-3 flex flex-col gap-2">
+                        {/* Title + @creator + Track */}
+                        <div className="flex flex-col gap-1 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => openReelModal(reel)}
+                            className="text-left font-body text-[13px] leading-[18px] font-semibold text-[#F3F5F7] hover:text-[#E89D3C] truncate cursor-pointer transition-colors"
+                            title={reel.title}
+                          >
+                            {reel.title}
+                          </button>
+
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <span
+                              className="font-body text-[12px] text-[#8D99A6] truncate"
+                              title={`@${reel.creator_handle}`}
+                            >
+                              @{reel.creator_handle} · {formatRelativeReelAge(reel.posted_at)}
+                            </span>
+                            {reel.creator_handle && reel.creator_handle !== 'unknown' && (
+                              <button
+                                type="button"
+                                onClick={(e) =>
+                                  void handleQuickToggleTrackCreator(reel.creator_handle, e)
+                                }
+                                data-testid={`card-track-creator-${reel.creator_handle}`}
+                                className={`px-2 py-0.5 rounded-full border font-body text-[11px] font-medium shrink-0 transition-colors duration-[120ms] cursor-pointer ${
+                                  isTracked
+                                    ? 'bg-[#123138] border-[#38B27A]/60 text-[#38B27A]'
+                                    : 'bg-[#0B0E11] border-[#222B35] hover:border-[#1D4D57] text-[#F3F5F7]'
+                                }`}
+                              >
+                                {isTracked ? '✓ Tracking' : '+ Track'}
+                              </button>
+                            )}
+                          </div>
                         </div>
 
-                        <div className="pt-2 border-t border-[#222B35] grid grid-cols-3 gap-1 font-mono text-[11px] tabular-nums">
-                          <div className="flex flex-col">
-                            <span className="text-[#8D99A6]">VIEWS</span>
-                            <span className="text-[#F3F5F7]">
+                        {/* Compact 1-Row Stats Strip */}
+                        <div className="pt-1.5 border-t border-white/[0.06] flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="text-[#8D99A6]">Views</span>
+                            <span className="text-[#F3F5F7] font-medium">
                               {formatCompactMetric(reel.views)}
                             </span>
                           </div>
-                          <div className="flex flex-col">
-                            <span className="text-[#8D99A6]">ENG</span>
-                            <span className="text-[#F3F5F7]">
-                              {formatEngagementPercent(reel.engagement_rate, reel.views)}
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="text-[#8D99A6]">Likes</span>
+                            <span className="text-[#F3F5F7] font-medium">
+                              {formatCompactMetric(reel.likes)}
                             </span>
                           </div>
-                          <div className="flex flex-col text-right">
-                            <span className="text-[#8D99A6]">OUTLIER</span>
-                            <span className="text-[#E89D3C]">
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="text-[#8D99A6]">Outlier</span>
+                            <span className="text-[#E89D3C] font-semibold">
                               {formatOutlierMultiplier(reel.outlier_score)}
                             </span>
                           </div>
                         </div>
 
-                        {/* 1-Click Connective Tissue: Save to Vault + Adapt/Build in Studio */}
-                        <div className="pt-2 border-t border-white/[0.06] grid grid-cols-2 gap-1.5">
+                        {/* 1-Row Action Bar: Save · Adapt in Studio · Details */}
+                        <div className="pt-1.5 border-t border-white/[0.06] flex items-center gap-1.5">
                           <button
                             type="button"
                             data-testid={`reel-save-vault-btn-${reel.shortcode}`}
                             onClick={(e) => void handleQuickVaultToggle(e, reel)}
-                            className={`inline-flex items-center justify-center gap-1 min-h-[38px] px-2 rounded-lg border text-[11px] font-medium whitespace-nowrap truncate transition-colors cursor-pointer ${
+                            aria-label={reel.vault_saved ? 'Saved in Vault' : 'Save to Vault'}
+                            className={`inline-flex items-center justify-center gap-1 min-h-[40px] px-2.5 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                               reel.vault_saved
                                 ? 'bg-amber-500/12 border-amber-500/45 text-amber-300'
                                 : 'bg-[#0B0D10] border-white/[0.08] text-[#D4D4D8] hover:border-amber-500/40 hover:text-[#F8FAFC]'
@@ -3301,9 +3265,7 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
                             ) : (
                               <Bookmark className="w-3.5 h-3.5 shrink-0" />
                             )}
-                            <span className="truncate">
-                              {reel.vault_saved ? 'Saved' : 'Save to Vault'}
-                            </span>
+                            <span>{reel.vault_saved ? 'Saved' : 'Save'}</span>
                           </button>
 
                           <button
@@ -3311,18 +3273,37 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
                             data-testid={`reel-adapt-studio-btn-${reel.shortcode}`}
                             onClick={(e) => {
                               e.stopPropagation();
+                              setPlayingReelId(null);
                               if (onAdaptInStudio) {
                                 onAdaptInStudio(reel);
                               } else {
                                 void handleQuickAddToBoard(e, reel);
                               }
                             }}
-                            className="inline-flex items-center justify-center gap-1 min-h-[38px] px-2 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[#0B0D10] text-[11px] font-semibold whitespace-nowrap truncate transition-colors cursor-pointer"
+                            className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 min-h-[40px] px-2.5 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[#0B0D10] text-[11px] font-semibold whitespace-nowrap truncate transition-all cursor-pointer ${
+                              highlightFirstAdapt && cardIdx === 0
+                                ? 'ring-2 ring-[#F59E0B] ring-offset-2 ring-offset-[#111419] animate-pulse shadow-[0_0_20px_rgba(245,158,11,0.45)]'
+                                : ''
+                            }`}
                           >
                             <Sparkles className="w-3.5 h-3.5 shrink-0" />
                             <span className="truncate">
                               {activeTab === 'vault' ? 'Build in Studio' : 'Adapt in Studio'}
                             </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            data-testid={`reel-details-btn-${reel.shortcode}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openReelModal(reel);
+                            }}
+                            aria-label={`Open Video Details for ${reel.title}`}
+                            className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2.5 rounded-lg border border-white/[0.1] bg-[#0B0D10] hover:border-amber-500/45 text-[#E4E4E7] hover:text-[#F8FAFC] text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                          >
+                            <Info className="w-3.5 h-3.5 shrink-0 text-[#A1A1AA]" />
+                            <span>Details</span>
                           </button>
                         </div>
                       </div>
@@ -3396,7 +3377,8 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
             </footer>
           </>
         )}
-      </main>
+        </div>
+      </div>
 
       {/* Native HTML5 Video Player + Analyzer Modal */}
       <ReelNativePlayerModal
@@ -3406,7 +3388,10 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
           activeReel ? trackedHandlesSet.has(activeReel.creator_handle.toLowerCase()) : false
         }
         onToggleTrackCreator={(handle) => void handleQuickToggleTrackCreator(handle)}
-        onClose={() => setActiveReel(null)}
+        onClose={() => {
+          setActiveReel(null);
+          setModalRestoreState({ tab: 'breakdown', scrollTop: 0 });
+        }}
         onReelUpdated={handleReelUpdated}
         onDissectIntoScript={onDissectReelIntoScript}
         onSendToVideoAnalyzer={onSendReelToVideoAnalyzer}
@@ -3421,6 +3406,9 @@ export const ReelsResearchFeedView: React.FC<ReelsResearchFeedViewProps> = ({
             : undefined
         }
         userId={userId}
+        initialTab={modalRestoreState.tab}
+        initialScrollTop={modalRestoreState.scrollTop}
+        minimizeSourceId="videoradar"
       />
 
       {/* New Topic / Scout Niche Modal */}

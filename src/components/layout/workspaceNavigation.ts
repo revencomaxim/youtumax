@@ -270,3 +270,21 @@ export function mapWorkspaceToLegacyTab(
   }
   return 'videoradar';
 }
+
+export function getWorkspaceScrollStageClassName(params: {
+  fullViewportContent: boolean;
+  activeSection: WorkspaceSection;
+  discoverSubTab: DiscoverSubTab;
+}): string {
+  if (params.fullViewportContent) {
+    return 'relative z-10 flex-1 min-h-0 flex flex-col overflow-hidden pb-[calc(72px+env(safe-area-inset-bottom))] md:pb-0';
+  }
+  const isVideoRadar =
+    params.activeSection === 'discover' && params.discoverSubTab === 'videoradar';
+  return `relative z-10 flex-1 min-h-0 min-w-0 overflow-y-auto overscroll-y-contain touch-pan-y ${
+    isVideoRadar
+      ? 'snap-y snap-proximity md:snap-none scroll-pt-3 pb-0 md:pb-2'
+      : 'pb-[calc(76px+env(safe-area-inset-bottom))] md:pb-6'
+  }`;
+}
+

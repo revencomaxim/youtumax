@@ -12,9 +12,12 @@ import {
   decodeCreatorContextHeader,
   encodeCreatorContextHeader,
   getNicheStarterSparks,
+  inferNichePresetId,
   isFilmmakingNiche,
+  NICHE_PRESETS,
   normalizeExternalUrl,
   normalizeInstagramIdentity,
+  parseCommaOrTagInput,
   sanitizeCreatorProfilePayload,
   shouldShowOnboardingGate,
   type CreatorProfile,
@@ -349,4 +352,95 @@ test('multi-select occupations/models/voices + viral winners synthesize deeply a
   assert.ok(starterBoard.nodes.some((n) => /Proven Viral DNA/i.test(n.title)));
   assert.doesNotMatch(JSON.stringify(starterBoard), /moody|DaVinci|revenco/i);
 });
+
+test('parseCommaOrTagInput splits commas/newlines, strips unsafe chars, deduplicates case-insensitively, and supports generous custom tags', () => {
+  const parsed = parseCommaOrTagInput(
+    'Hybrid Athlete, solo filmmaking,  B2B SaaS;\nCoffee Roasting, hybrid athlete, <script>',
+    ['Existing Tag', 'Solo Filmmaking'],
+    16,
+    60
+  );
+  assert.deepEqual(parsed, [
+    'Existing Tag',
+    'Solo Filmmaking',
+    'Hybrid Athlete',
+    'B2B SaaS',
+    'Coffee Roasting',
+    'script',
+  ]);
+});
+
+test('3-step Creator DNA onboarding exposes 12 creator-ready niche presets and propagates all expanded calibration fields into AI Agent context and headers', () => {
+  const domainPresets = NICHE_PRESETS.filter((p) => p.id !== 'custom');
+  assert.equal(domainPresets.length, 12);
+  assert.equal(inferNichePresetId('Personal Finance & Index Investing'), 'finance');
+  assert.equal(inferNichePresetId('Tech & AI Automation'), 'tech_ai');
+  assert.equal(inferNichePresetId('UI/UX Design & Typography'), 'design');
+  assert.equal(inferNichePresetId('Daily Lifestyle & Vlogs'), 'lifestyle');
+  assert.equal(inferNichePresetId('Deep Work & Mindset Productivity'), 'productivity');
+
+  const expandedProfile = sanitizeCreatorProfilePayload({
+    instagramHandle: '@hybrid.builder',
+    selectedNichePresetIds: ['fitness', 'filmmaking', 'tech_ai'],
+    customNiches: [
+      'Hybrid Athlete',
+      'Solo Filmmaking',
+      'AI Editing Workflows',
+      'Marathon Prep',
+      'Minimal Desk Gear',
+      'Color Grading',
+    ],
+    creatorStage: 'Scaling 10K–100K',
+    contentFormats: ['Talking Head', 'Cinematic B-Roll', 'Mini-Vlogs / Day-in-the-Life'],
+    voiceTones: ['Calm Authority', 'Raw & Documentary'],
+    uniquePerspective: 'Real 5am training logs with zero hustle clichés and honest training data.',
+    postingCadence: '3–4x / week',
+    inspirationReferences: ['@aliabdaal', 'documentary pacing'],
+    avoidedTopicsOrWords: ['hustle culture', 'guru jargon'],
+    brandVoiceStyle: {
+      toneAttributes: ['Calm Authority', 'Raw & Documentary'],
+      speakingCadence: 'Clear Visual Explainer (12–16 words/line)',
+      targetAudience: 'Ambitious solo creators and hybrid athletes',
+      coreOffer: 'Creator production system',
+      avoidRules: [],
+    },
+    primaryGrowthObjective: 'followers-subscribers',
+    onboardingCompletedAt: '2026-12-11T12:00:00.000Z',
+  });
+
+  // Custom niches cap raised cleanly beyond 5 (up to 16)
+  assert.equal(expandedProfile.customNiches?.length, 6);
+  assert.ok((expandedProfile.secondaryNiches?.length || 0) >= 2);
+  assert.equal(expandedProfile.creatorStage, 'Scaling 10K–100K');
+  assert.deepEqual(expandedProfile.contentFormats, [
+    'Talking Head',
+    'Cinematic B-Roll',
+    'Mini-Vlogs / Day-in-the-Life',
+  ]);
+  assert.deepEqual(expandedProfile.voiceTones, ['Calm Authority', 'Raw & Documentary']);
+  assert.match(expandedProfile.uniquePerspective || '', /zero hustle clichés/);
+  assert.equal(expandedProfile.postingCadence, '3–4x / week');
+  assert.deepEqual(expandedProfile.inspirationReferences, ['@aliabdaal', 'documentary pacing']);
+  assert.deepEqual(expandedProfile.avoidedTopicsOrWords, ['hustle culture', 'guru jargon']);
+
+  const block = buildGlobalCreatorContextBlock(expandedProfile.aiContext, expandedProfile);
+  assert.match(block, /Creator Stage: Scaling 10K–100K/);
+  assert.match(block, /Primary Content Formats: Talking Head · Cinematic B-Roll/);
+  assert.match(block, /Voice & Tone Lock: Calm Authority · Raw & Documentary/);
+  assert.match(block, /Unique Perspective & Edge: Real 5am training logs/);
+  assert.match(block, /Creative Style References \(style & pacing context only\): @aliabdaal · documentary pacing/);
+
+  const roundTrip = decodeCreatorContextHeader(encodeCreatorContextHeader(expandedProfile.aiContext));
+  assert.ok(roundTrip);
+  assert.equal(roundTrip?.creatorStage, 'Scaling 10K–100K');
+  assert.deepEqual(roundTrip?.contentFormats, [
+    'Talking Head',
+    'Cinematic B-Roll',
+    'Mini-Vlogs / Day-in-the-Life',
+  ]);
+  assert.deepEqual(roundTrip?.voiceTones, ['Calm Authority', 'Raw & Documentary']);
+  assert.equal(roundTrip?.postingCadence, '3–4x / week');
+  assert.deepEqual(roundTrip?.inspirationReferences, ['@aliabdaal', 'documentary pacing']);
+});
+
 

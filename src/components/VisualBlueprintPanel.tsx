@@ -394,7 +394,7 @@ export const VisualBlueprintPanel: React.FC<VisualBlueprintPanelProps> = ({
       />
 
       {/* Sticky Sub-Header: Tabs + Inline Status */}
-      <div className="sticky top-0 z-20 px-3 sm:px-5 py-2 border-b border-[#16222A] bg-[#091015]/95 backdrop-blur-sm flex flex-wrap items-center justify-between gap-2">
+      <div className="sticky top-0 z-20 px-3 sm:px-5 py-2 border-b border-[#16222A] bg-[#091015] flex flex-wrap items-center justify-between gap-2">
         <div
           role="tablist"
           aria-label="Analysis views"

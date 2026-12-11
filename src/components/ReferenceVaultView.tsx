@@ -1,10 +1,25 @@
 import React, { useMemo, useState } from 'react';
 import { aiFetch } from '../utils/aiClientUtils';
-import { Copy, Check, Search, ArrowUpRight, Loader2, Flame, Sparkles } from 'lucide-react';
+import {
+  Copy,
+  Check,
+  ArrowUpRight,
+  Loader2,
+  Flame,
+  Sparkles,
+  RotateCcw,
+  Dna,
+  X,
+} from 'lucide-react';
 import { ScriptBlueprint, StyleDNA } from '../types/script';
 import { countSpokenWords, estimateDurationSeconds } from '../utils/scriptUtils';
 import { compareBangersByFollowerGrowth, getFollowersGained, isBangerScript } from '../utils/vaultUtils';
 import { formatCompactMetric } from '../utils/workflowUtils';
+import { VaultControlBar } from './vault/VaultControlBar';
+import {
+  countBlueprintFilters,
+  type BlueprintSortOption,
+} from '../utils/vaultFilterUtils';
 
 interface ReferenceVaultViewProps {
   referenceScripts: ScriptBlueprint[];
@@ -19,6 +34,13 @@ interface ReferenceVaultViewProps {
   examplePackLoaded?: boolean;
   onLoadExamplePack?: () => void;
 }
+
+const BLUEPRINT_SORT_OPTIONS: ReadonlyArray<{ id: BlueprintSortOption; label: string }> = [
+  { id: 'bangers_first', label: 'Banger Winners First' },
+  { id: 'day_asc', label: 'Episode Order' },
+  { id: 'shortest', label: 'Shortest First' },
+  { id: 'longest', label: 'Longest First' },
+];
 
 export const ReferenceVaultView: React.FC<ReferenceVaultViewProps> = ({
   referenceScripts,
@@ -35,10 +57,12 @@ export const ReferenceVaultView: React.FC<ReferenceVaultViewProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<string>(referenceScripts[0]?.id ?? '');
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
+  const [sortBy, setSortBy] = useState<BlueprintSortOption>('bangers_first');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [copiedCaption, setCopiedCaption] = useState(false);
 
-  // Paste custom reference scripts to extract a new Style DNA profile
+  // On-demand Style DNA & Paste-to-Analyze panel (collapsed by default so Blueprints render immediately above the fold)
+  const [showStyleDnaPanel, setShowStyleDnaPanel] = useState(false);
   const [showAnalyzer, setShowAnalyzer] = useState(false);
   const [customSourceLabel, setCustomSourceLabel] = useState('');
   const [customRawText, setCustomRawText] = useState('');
@@ -67,6 +91,17 @@ export const ReferenceVaultView: React.FC<ReferenceVaultViewProps> = ({
     return bangers[0]?.id ?? null;
   }, [referenceScripts]);
 
+  const activeFilterCount = useMemo(
+    () => countBlueprintFilters({ categoryFilter, sortBy }),
+    [categoryFilter, sortBy]
+  );
+
+  const handleResetFilters = () => {
+    setCategoryFilter('All');
+    setSortBy('bangers_first');
+    setSearchQuery('');
+  };
+
   const filteredScripts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = referenceScripts.filter((script) => {
@@ -86,10 +121,25 @@ export const ReferenceVaultView: React.FC<ReferenceVaultViewProps> = ({
         `day ${script.dayNumber}`.includes(q)
       );
     });
+
+    if (sortBy === 'day_asc') {
+      return [...list].sort((a, b) => (a.dayNumber || 0) - (b.dayNumber || 0));
+    }
+    if (sortBy === 'shortest') {
+      return [...list].sort(
+        (a, b) => countSpokenWords(a.timeline) - countSpokenWords(b.timeline)
+      );
+    }
+    if (sortBy === 'longest') {
+      return [...list].sort(
+        (a, b) => countSpokenWords(b.timeline) - countSpokenWords(a.timeline)
+      );
+    }
+
     const bangers = list.filter((s) => isBangerScript(s)).sort(compareBangersByFollowerGrowth);
     const others = list.filter((s) => !isBangerScript(s));
     return [...bangers, ...others];
-  }, [referenceScripts, categoryFilter, searchQuery]);
+  }, [referenceScripts, categoryFilter, sortBy, searchQuery]);
 
   const selectedScript = useMemo(
     () =>
@@ -114,7 +164,9 @@ export const ReferenceVaultView: React.FC<ReferenceVaultViewProps> = ({
     e.preventDefault();
     setAnalyzeError(null);
     if (customRawText.trim().length < 80) {
-      setAnalyzeError('Paste at least one short sample script (80+ characters) so we can analyze its structure.');
+      setAnalyzeError(
+        'Paste at least one short sample script (80+ characters) so we can analyze its structure.'
+      );
       return;
     }
     setIsAnalyzing(true);
@@ -150,363 +202,368 @@ export const ReferenceVaultView: React.FC<ReferenceVaultViewProps> = ({
   return (
     <div
       data-tour="reference-vault-content"
-      className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-10"
+      className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-3 pb-[calc(24px+env(safe-area-inset-bottom))] sm:py-5 space-y-4 min-w-0 overflow-x-hidden"
     >
-      {/* Section 1: Style DNA Manager */}
-      <section aria-labelledby="style-dna-heading" className="border-b border-[#1A2830] pb-8">
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-          <div className="max-w-2xl">
-            <p className="text-xs font-mono text-[#2BB3C0]">
-              Style DNA Manager · {activeStyle.sourceLabel}
-            </p>
-            <h1
-              id="style-dna-heading"
-              className="mt-1 font-display text-3xl sm:text-4xl font-bold text-[#F1F5F6] [text-wrap:balance]"
-            >
-              {activeStyle.name}
-            </h1>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            {styleProfiles.length > 1 && (
-              <label className="flex items-center gap-2 text-sm text-[#A2B3BC]">
-                <span>Active Profile:</span>
-                <select
-                  data-testid="style-profile-select"
-                  value={activeStyle.id}
-                  onChange={(e) => onSelectStyle(e.target.value)}
-                  className="bg-[#090F13] border border-[#24353F] rounded-md px-3 py-2 text-sm text-[#F1F5F6] focus:outline-none focus:border-[#2BB3C0]"
-                >
-                  {styleProfiles.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowAnalyzer((prev) => !prev)}
-              className="px-4 py-2 text-sm font-medium text-[#E2EBEE] bg-[#111B21] border border-[#24353F] hover:border-[#2BB3C0] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              {showAnalyzer ? 'Close Analyzer' : 'Analyze New Script Style'}
-            </button>
-          </div>
-        </div>
-
-        {/* Saved & Built-in Style DNA Profiles Switcher */}
-        <div
-          role="group"
-          aria-label="Style DNA profiles"
-          data-testid="style-profiles-strip"
-          className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
-        >
-          {styleProfiles.map((profile) => {
-            const isActive = profile.id === activeStyle.id;
-            return (
-              <button
-                key={profile.id}
-                type="button"
-                data-testid={`style-profile-card-${profile.id}`}
-                aria-pressed={isActive}
-                onClick={() => onSelectStyle(profile.id)}
-                className={`text-left rounded-lg border px-4 py-3 transition-colors cursor-pointer ${
-                  isActive
-                    ? 'bg-[#111B21] border-[#F28C28] text-[#F1F5F6]'
-                    : 'bg-[#0D1418] border-[#1C2A32] text-[#C6D4DB] hover:border-[#2BB3C0]/70 hover:bg-[#10191F]'
-                }`}
-              >
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="font-semibold text-sm text-[#F1F5F6] leading-snug">
-                    {profile.name}
-                  </span>
-                  <span
-                    className={`text-[11px] font-mono tabular-nums shrink-0 ${
-                      isActive ? 'text-[#F28C28]' : 'text-[#7D939E]'
-                    }`}
-                  >
-                    {isActive ? 'Active' : `~${profile.targetDurationSeconds}s`}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs text-[#8CA0AB] line-clamp-1">{profile.sourceLabel}</p>
-                <p className="mt-1.5 text-[11px] font-mono tabular-nums text-[#7D939E]">
-                  ~{profile.targetDurationSeconds}s · {profile.targetWordRange[0]}–{profile.targetWordRange[1]} words · {profile.beatStructure.length} beats
-                </p>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Optional Paste-to-Analyze Drawer */}
-        {showAnalyzer && (
-          <form
-            onSubmit={handleAnalyzeCustomStyle}
-            className="mt-6 bg-[#0D1418] border border-[#1C2A32] rounded-lg p-6 space-y-4"
+      {/* Single Slim 1-Row Vault Control Bar */}
+      <VaultControlBar
+        tabKey="vault-blueprints"
+        testIdPrefix="vault-blueprints"
+        searchValue={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchPlaceholder="Search blueprints & Banger winners..."
+        searchAriaLabel="Search reference blueprints"
+        activeFilterCount={activeFilterCount}
+        onResetFilters={handleResetFilters}
+        filtersTitle="Blueprint Filters"
+        primaryAction={
+          <button
+            type="button"
+            data-testid="vault-blueprints-style-dna-toggle"
+            aria-expanded={showStyleDnaPanel}
+            onClick={() => setShowStyleDnaPanel((prev) => !prev)}
+            className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showStyleDnaPanel
+                ? 'bg-[#F59E0B] border-[#F59E0B] text-[#0B0D10] font-semibold'
+                : 'bg-[#0B0D10] border-white/[0.08] text-[#F8FAFC] hover:border-[#F59E0B]/50'
+            }`}
           >
-            <div>
-              <h2 className="font-display text-xl font-bold text-[#F1F5F6]">
-                Extract Style DNA from Any Script Sample
+            <Dna className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Style DNA</span>
+          </button>
+        }
+        filtersContent={
+          <div className="space-y-4">
+            {/* Category Filter */}
+            <div className="space-y-2">
+              <span className="block font-mono text-[11px] uppercase tracking-[0.08em] text-[#8D99A6]">
+                Category
+              </span>
+              <div
+                role="group"
+                aria-label="Filter reference scripts by category"
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                {categories.map((cat) => {
+                  const active = categoryFilter === cat;
+                  const isBangerTab = cat === 'Banger Winners';
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      data-testid={isBangerTab ? 'vault-filter-bangers' : undefined}
+                      aria-pressed={active}
+                      onClick={() => setCategoryFilter(cat)}
+                      className={`inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? isBangerTab
+                            ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300 font-semibold'
+                            : 'bg-[#F59E0B]/15 border-[#F59E0B]/45 text-[#F59E0B] font-semibold'
+                          : isBangerTab
+                            ? 'bg-[#0B0D10] border-white/[0.08] text-emerald-400/90 hover:border-emerald-500/40'
+                            : 'bg-[#0B0D10] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
+                      }`}
+                    >
+                      {isBangerTab && <Flame className="w-3 h-3" aria-hidden="true" />}
+                      <span>{isBangerTab ? `Banger Winners (${bangerCount})` : cat}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Sort Order */}
+            <div className="space-y-2 pt-3 border-t border-white/[0.08]">
+              <span className="block font-mono text-[11px] uppercase tracking-[0.08em] text-[#8D99A6]">
+                Sort Order
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Sort blueprints">
+                {BLUEPRINT_SORT_OPTIONS.map((opt) => {
+                  const active = sortBy === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setSortBy(opt.id)}
+                      className={`min-h-[34px] px-3 py-1 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'bg-[#F59E0B]/15 border-[#F59E0B]/45 text-[#F59E0B] font-semibold'
+                          : 'bg-[#0B0D10] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Style DNA Profile & Quick Actions */}
+            <div className="space-y-2.5 pt-3 border-t border-white/[0.08]">
+              <span className="block font-mono text-[11px] uppercase tracking-[0.08em] text-[#8D99A6]">
+                Active Style DNA Profile
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {styleProfiles.length > 1 && (
+                  <select
+                    data-testid="style-profile-select"
+                    aria-label="Active Style DNA profile"
+                    value={activeStyle.id}
+                    onChange={(e) => onSelectStyle(e.target.value)}
+                    className="min-h-[38px] bg-[#0B0D10] border border-white/[0.1] rounded-lg px-3 py-1.5 text-base sm:text-xs text-[#F8FAFC] focus:outline-none focus:border-[#F59E0B]"
+                  >
+                    {styleProfiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowStyleDnaPanel(true);
+                    setShowAnalyzer(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-[#0B0D10] border border-white/[0.1] hover:border-[#F59E0B]/50 text-xs font-medium text-[#F8FAFC] cursor-pointer whitespace-nowrap"
+                >
+                  Analyze New Script Style
+                </button>
+
+                {onLoadExamplePack && !examplePackLoaded && (
+                  <button
+                    type="button"
+                    data-testid="load-example-pack-btn"
+                    onClick={onLoadExamplePack}
+                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-[#F59E0B]/15 border border-[#F59E0B]/40 hover:bg-[#F59E0B] text-xs font-semibold text-[#F59E0B] hover:text-[#0B0D10] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Load Example Pack
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        }
+      />
+
+      {/* On-Demand Style DNA Manager & Script Style Analyzer */}
+      {showStyleDnaPanel && (
+        <section
+          aria-labelledby="style-dna-heading"
+          className="bg-[#111419] border border-white/[0.08] rounded-xl p-4 sm:p-5 space-y-5 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5">
+            <div className="min-w-0">
+              <p className="text-[11px] font-mono uppercase tracking-wider text-[#F59E0B]">
+                Style DNA · {activeStyle.sourceLabel}
+              </p>
+              <h2
+                id="style-dna-heading"
+                className="mt-0.5 text-lg font-semibold text-[#F8FAFC] truncate"
+              >
+                {activeStyle.name}
               </h2>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="md:col-span-1">
-                <label
-                  htmlFor="custom-style-label"
-                  className="block text-xs font-medium text-[#A2B3BC] mb-1.5"
-                >
-                  Source Label
-                </label>
-                <input
-                  id="custom-style-label"
-                  type="text"
-                  value={customSourceLabel}
-                  onChange={(e) => setCustomSourceLabel(e.target.value)}
-                  placeholder="e.g., Documentary Shorts Series"
-                  className="w-full px-3 py-2 text-sm text-[#F1F5F6] placeholder:text-[#5B707B] bg-[#090F13] border border-[#24353F] rounded-md focus:outline-none focus:border-[#2BB3C0]"
-                />
-              </div>
-              <div className="md:col-span-2">
-                <label
-                  htmlFor="custom-style-text"
-                  className="block text-xs font-medium text-[#A2B3BC] mb-1.5"
-                >
-                  Paste Reference Script Text
-                </label>
-                <textarea
-                  id="custom-style-text"
-                  rows={4}
-                  value={customRawText}
-                  onChange={(e) => setCustomRawText(e.target.value)}
-                  placeholder="Paste your script structure, visual cues, spoken lines, and caption..."
-                  className="w-full px-3 py-2 text-sm text-[#F1F5F6] placeholder:text-[#5B707B] bg-[#090F13] border border-[#24353F] rounded-md focus:outline-none focus:border-[#2BB3C0]"
-                />
-              </div>
-            </div>
-            {analyzeError && (
-              <p role="alert" className="text-sm text-[#FCA5A5]">
-                {analyzeError}
-              </p>
-            )}
-            <div className="flex justify-end">
+
+            <div className="flex items-center gap-2 shrink-0">
               <button
-                type="submit"
-                disabled={isAnalyzing}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                type="button"
+                onClick={() => setShowAnalyzer((prev) => !prev)}
+                className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] bg-[#0B0D10] border border-white/[0.1] hover:border-[#F59E0B]/50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
               >
-                {isAnalyzing && <Loader2 className="w-4 h-4 animate-spin" />}
-                {isAnalyzing ? 'Analyzing Style DNA...' : 'Extract & Activate Style DNA'}
+                {showAnalyzer ? 'Hide Analyzer' : 'Analyze New Style'}
+              </button>
+              <button
+                type="button"
+                aria-label="Close Style DNA panel"
+                onClick={() => setShowStyleDnaPanel(false)}
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-[#A1A1AA] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
-          </form>
-        )}
-
-        {/* Style DNA Breakdown Grid */}
-        <div className="mt-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6" data-testid="active-style-dna-details">
-          <div className="space-y-1.5">
-            <h2 className="text-xs font-semibold text-[#2BB3C0]">01. Voice & Delivery</h2>
-            <p className="text-sm text-[#D7E2E7] leading-relaxed">{activeStyle.voiceTone}</p>
-          </div>
-          <div className="space-y-1.5">
-            <h2 className="text-xs font-semibold text-[#2BB3C0]">02. Opening Hook Formula</h2>
-            <p className="text-sm text-[#D7E2E7] leading-relaxed">{activeStyle.hookPattern}</p>
-          </div>
-          <div className="space-y-1.5">
-            <h2 className="text-xs font-semibold text-[#2BB3C0]">03. Visual Aesthetic & Lighting</h2>
-            <p className="text-sm text-[#D7E2E7] leading-relaxed">{activeStyle.visualSignature}</p>
-          </div>
-          <div className="space-y-1.5">
-            <h2 className="text-xs font-semibold text-[#2BB3C0]">04. Cut Rhythm & Pacing</h2>
-            <p className="text-sm text-[#D7E2E7] leading-relaxed">{activeStyle.pacingFormula}</p>
-            <p className="text-xs font-mono tabular-nums text-[#7D939E] pt-1">
-              Target ~{activeStyle.targetDurationSeconds}s · {activeStyle.targetWordRange[0]}–{activeStyle.targetWordRange[1]} spoken words
-            </p>
-          </div>
-        </div>
-
-        {/* Location Framing, Caption Formula & Signature Beat Rhythm */}
-        <div className="mt-6 pt-5 border-t border-[#1A2830] grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-5 space-y-4">
-            <div className="space-y-1.5">
-              <h3 className="text-xs font-semibold text-[#F28C28]">
-                Location & Framing Parameters
-              </h3>
-              <p className="text-sm text-[#C6D4DB] leading-relaxed">
-                {activeStyle.defaultFraming}
-              </p>
-            </div>
-            <div className="space-y-1.5">
-              <h3 className="text-xs font-semibold text-[#A2B3BC]">Caption Formula</h3>
-              <p className="text-xs text-[#96AAB4] leading-relaxed">
-                {activeStyle.captionFormula}
-              </p>
-            </div>
-            {activeStyle.signaturePhrases.length > 0 && (
-              <div className="space-y-1.5">
-                <h3 className="text-xs font-semibold text-[#A2B3BC]">Signature Spoken Anchors</h3>
-                <ul className="space-y-1 text-xs font-mono text-[#D7E2E7]">
-                  {activeStyle.signaturePhrases.map((phrase, idx) => (
-                    <li key={`${activeStyle.id}-phrase-${idx}`} className="text-[#C6D4DB]">
-                      “{phrase}”
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
           </div>
 
-          <div className="lg:col-span-7 space-y-2.5">
-            <div className="flex items-baseline justify-between gap-2">
-              <h3 className="text-xs font-semibold text-[#2BB3C0]">
-                Signature {activeStyle.beatStructure.length}-Beat Cut & Pacing Blueprint
-              </h3>
-              <span className="text-[11px] font-mono tabular-nums text-[#7D939E]">
-                Applied automatically in Brainstorm, Script Studio & AI Director
-              </span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {activeStyle.beatStructure.map((beat, idx) => (
-                <div
-                  key={`${activeStyle.id}-beat-${idx}`}
-                  className="bg-[#0D1418] border border-[#1C2A32] rounded-md p-3 space-y-1"
+          <div
+            role="group"
+            aria-label="Style DNA profiles"
+            data-testid="style-profiles-strip"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"
+          >
+            {styleProfiles.map((profile) => {
+              const isActive = profile.id === activeStyle.id;
+              return (
+                <button
+                  key={profile.id}
+                  type="button"
+                  data-testid={`style-profile-card-${profile.id}`}
+                  aria-pressed={isActive}
+                  onClick={() => onSelectStyle(profile.id)}
+                  className={`text-left rounded-lg border px-3.5 py-2.5 transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#0B0D10] border-[#F59E0B] text-[#F8FAFC]'
+                      : 'bg-[#0B0D10] border-white/[0.08] text-[#A1A1AA] hover:border-white/[0.18]'
+                  }`}
                 >
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#F1F5F6]">{beat.section}</span>
-                    <span className="text-[10px] font-mono tabular-nums text-[#F28C28] shrink-0">
-                      {beat.timeSegment}
+                    <span className="font-semibold text-xs text-[#F8FAFC] leading-snug truncate">
+                      {profile.name}
+                    </span>
+                    <span
+                      className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                        isActive ? 'text-[#F59E0B]' : 'text-[#71717A]'
+                      }`}
+                    >
+                      {isActive ? 'Active' : `~${profile.targetDurationSeconds}s`}
                     </span>
                   </div>
-                  <p className="text-[11px] text-[#96AAB4] leading-relaxed">{beat.purpose}</p>
+                  <p className="mt-1 text-[11px] font-mono tabular-nums text-[#71717A]">
+                    ~{profile.targetDurationSeconds}s · {profile.targetWordRange[0]}–{profile.targetWordRange[1]}w · {profile.beatStructure.length} beats
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          {showAnalyzer && (
+            <form
+              onSubmit={handleAnalyzeCustomStyle}
+              className="bg-[#0B0D10] border border-white/[0.08] rounded-xl p-4 space-y-3"
+            >
+              <h3 className="text-sm font-semibold text-[#F8FAFC]">
+                Extract Style DNA from Any Script Sample
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="md:col-span-1">
+                  <label
+                    htmlFor="custom-style-label"
+                    className="block text-xs font-medium text-[#A1A1AA] mb-1"
+                  >
+                    Source Label
+                  </label>
+                  <input
+                    id="custom-style-label"
+                    type="text"
+                    value={customSourceLabel}
+                    onChange={(e) => setCustomSourceLabel(e.target.value)}
+                    placeholder="e.g., Documentary Shorts Series"
+                    className="w-full px-3 py-2 text-base sm:text-sm text-[#F8FAFC] placeholder:text-[#71717A] bg-[#111419] border border-white/[0.08] rounded-lg focus:outline-none focus:border-[#F59E0B]"
+                  />
                 </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Section 2: Parsed Reference Archive & Auto-Vaulted Banger Winners */}
-      <section aria-labelledby="vault-archive-heading" className="space-y-5">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h2 id="vault-archive-heading" className="font-display text-3xl font-bold text-[#F1F5F6]">
-              Production Blueprint &amp; Banger Vault
-            </h2>
-            <p className="text-sm text-[#A2B3BC] mt-0.5">
-              {referenceScripts.length - bangerCount} reference blueprints
-              {bangerCount > 0 ? (
-                <>
-                  {' '}
-                  +{' '}
-                  <span className="text-[#34D399] font-medium">
-                    {bangerCount} auto-vaulted Banger {bangerCount === 1 ? 'winner' : 'winners'} (ranked by followers gained)
-                  </span>
-                </>
-              ) : (
-                ' · Any script you mark as Banger auto-saves here ranked by followers gained so top growth videos lead AI prompts'
+                <div className="md:col-span-2">
+                  <label
+                    htmlFor="custom-style-text"
+                    className="block text-xs font-medium text-[#A1A1AA] mb-1"
+                  >
+                    Paste Reference Script Text
+                  </label>
+                  <textarea
+                    id="custom-style-text"
+                    rows={4}
+                    value={customRawText}
+                    onChange={(e) => setCustomRawText(e.target.value)}
+                    placeholder="Paste your script structure, visual cues, spoken lines, and caption..."
+                    className="w-full px-3 py-2 text-base sm:text-sm text-[#F8FAFC] placeholder:text-[#71717A] bg-[#111419] border border-white/[0.08] rounded-lg focus:outline-none focus:border-[#F59E0B]"
+                  />
+                </div>
+              </div>
+              {analyzeError && (
+                <p role="alert" className="text-xs text-rose-300">
+                  {analyzeError}
+                </p>
               )}
-              . Clone any structure or spark spin-offs directly in Brainstorm.
-            </p>
-          </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={isAnalyzing}
+                  className="inline-flex items-center gap-2 min-h-[38px] px-4 py-2 text-xs font-semibold text-[#0B0D10] bg-[#F59E0B] hover:bg-amber-400 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {isAnalyzing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {isAnalyzing ? 'Analyzing Style DNA...' : 'Extract & Activate Style DNA'}
+                </button>
+              </div>
+            </form>
+          )}
 
-          <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
-            {onLoadExamplePack && !examplePackLoaded && (
-              <button
-                type="button"
-                data-testid="load-example-pack-btn"
-                onClick={onLoadExamplePack}
-                className="px-3.5 py-2 text-xs font-semibold text-[#070B0E] bg-[#2BB3C0] hover:bg-[#49CBD7] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-              >
-                Load Example Pack
-              </button>
-            )}
-            <div className="relative flex-1 md:w-72">
-              <Search
-                aria-hidden="true"
-                className="w-4 h-4 text-[#7D939E] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search Vault & Banger winners..."
-                aria-label="Search reference episodes"
-                className="w-full pl-9 pr-3 py-2 text-base sm:text-sm text-[#F1F5F6] placeholder:text-[#5B707B] bg-[#090F13] border border-[#24353F] rounded-md focus:outline-none focus:border-[#2BB3C0]"
-              />
+          <div
+            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs"
+            data-testid="active-style-dna-details"
+          >
+            <div className="space-y-1">
+              <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#F59E0B]">
+                01. Voice &amp; Delivery
+              </h3>
+              <p className="text-[#D4D4D8] leading-relaxed">{activeStyle.voiceTone}</p>
+            </div>
+            <div className="space-y-1">
+              <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#F59E0B]">
+                02. Hook Formula
+              </h3>
+              <p className="text-[#D4D4D8] leading-relaxed">{activeStyle.hookPattern}</p>
+            </div>
+            <div className="space-y-1">
+              <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#F59E0B]">
+                03. Visual Signature
+              </h3>
+              <p className="text-[#D4D4D8] leading-relaxed">{activeStyle.visualSignature}</p>
+            </div>
+            <div className="space-y-1">
+              <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#F59E0B]">
+                04. Pacing Formula
+              </h3>
+              <p className="text-[#D4D4D8] leading-relaxed">{activeStyle.pacingFormula}</p>
             </div>
           </div>
-        </div>
+        </section>
+      )}
 
-        {/* Segmented Category Filter Controls */}
-        <div
-          role="group"
-          aria-label="Filter reference scripts by category"
-          className="flex flex-wrap items-center gap-1 p-1 bg-[#0D1418] border border-[#1C2A32] rounded-lg w-fit max-w-full"
-        >
-          {categories.map((cat) => {
-            const active = categoryFilter === cat;
-            const isBangerTab = cat === 'Banger Winners';
-            return (
-              <button
-                key={cat}
-                type="button"
-                data-testid={isBangerTab ? 'vault-filter-bangers' : undefined}
-                onClick={() => setCategoryFilter(cat)}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  active
-                    ? isBangerTab
-                      ? 'bg-[#34D399] text-[#070B0E] font-semibold'
-                      : 'bg-[#F28C28] text-[#070B0E] font-semibold'
-                    : isBangerTab
-                      ? 'text-[#34D399] hover:text-[#6EE7B7]'
-                      : 'text-[#8CA0AB] hover:text-[#F1F5F6]'
-                }`}
-              >
-                {isBangerTab && <Flame className="w-3 h-3" aria-hidden="true" />}
-                <span>{isBangerTab ? `Banger Winners (${bangerCount})` : cat}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Master-Detail Split */}
+      {/* Blueprints Archive Immediately Above the Fold */}
+      <section aria-label="Production Blueprint and Banger Vault" className="space-y-4 min-w-0">
         {referenceScripts.length === 0 ? (
           <div
             data-testid="vault-empty-state"
-            className="bg-[#0D1418] border border-[#1C2A32] rounded-lg p-10 text-center space-y-3"
+            className="bg-[#111419] border border-white/[0.08] rounded-xl p-8 sm:p-10 text-center space-y-3"
           >
-            <h3 className="text-base font-semibold text-[#F1F5F6]">
-              Your Blueprint &amp; Banger Vault is clean and ready
+            <h3 className="text-base font-semibold text-[#F8FAFC]">
+              Your Blueprint &amp; Banger Vault is ready
             </h3>
-            <p className="text-sm text-[#A2B3BC] max-w-lg mx-auto">
-              Scripts you mark as verified Bangers auto-save here so future prompts learn from your own wins. Want inspiration right away? Load the optional starter example pack anytime.
+            <p className="text-xs sm:text-sm text-[#A1A1AA] max-w-lg mx-auto">
+              Scripts you mark as verified Bangers auto-save here so future prompts learn from your own wins.
             </p>
             {onLoadExamplePack && !examplePackLoaded && (
               <button
                 type="button"
                 data-testid="load-example-pack-empty-btn"
                 onClick={onLoadExamplePack}
-                className="mt-2 px-4 py-2 text-sm font-semibold text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md transition-colors cursor-pointer"
+                className="mt-2 min-h-[40px] px-4 py-2 text-xs font-semibold text-[#0B0D10] bg-[#F59E0B] hover:bg-amber-400 rounded-lg transition-colors cursor-pointer"
               >
                 Load Example Pack
               </button>
             )}
           </div>
         ) : filteredScripts.length === 0 ? (
-          <div className="bg-[#0D1418] border border-[#1C2A32] rounded-lg p-10 text-center">
-            <p className="text-sm text-[#A2B3BC]">No episodes match your current search or category filter.</p>
+          <div
+            data-testid="vault-blueprints-filtered-empty"
+            className="bg-[#111419] border border-white/[0.08] rounded-xl p-8 text-center space-y-3"
+          >
+            <p className="text-sm font-medium text-[#F8FAFC]">
+              No blueprints match your current search or filters
+            </p>
+            <p className="text-xs text-[#A1A1AA]">
+              Clear your search or reset active filters to view all {referenceScripts.length} saved blueprints.
+            </p>
             <button
               type="button"
-              onClick={() => {
-                setCategoryFilter('All');
-                setSearchQuery('');
-              }}
-              className="mt-3 px-4 py-2 text-sm font-medium text-[#E2EBEE] border border-[#24353F] rounded-md hover:bg-[#111B21] cursor-pointer"
+              onClick={handleResetFilters}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 text-xs font-semibold text-[#0B0D10] bg-[#F59E0B] hover:bg-amber-400 rounded-lg transition-colors cursor-pointer"
             >
-              Reset Filters
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Filters</span>
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start min-w-0">
             {/* Episode Index Rail */}
             <div className="lg:col-span-4 bg-[#0D1418] border border-[#1C2A32] rounded-lg divide-y divide-[#1A2830] overflow-y-auto max-h-[260px] lg:max-h-none">
               {filteredScripts.map((script) => {

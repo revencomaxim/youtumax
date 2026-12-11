@@ -15,6 +15,7 @@ import { useLinkedAgentAssets } from '../../utils/ecosystemBus';
 import {
   SECTION_SUB_TABS,
   SECTION_TITLES,
+  getWorkspaceScrollStageClassName,
   type WorkspaceSection,
   type WorkspaceSubTab,
   type WorkspaceSubTabMap,
@@ -30,6 +31,8 @@ export interface WorkspaceShellProps {
   onOpenQuickNote: () => void;
   onToggleAiAgent: () => void;
   onOpenQuickJump?: () => void;
+  onPinFirstReel?: () => void;
+  pinReelHighlightTick?: number;
   aiAgentOpen: boolean;
   hideAiAgentTrigger?: boolean;
   fullViewportContent?: boolean;
@@ -86,33 +89,46 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const isVideoRadarVisible =
     activeSection === 'discover' && activeSubTabs.discover === 'videoradar';
 
-  // Preserve VideoRadar scroll position cleanly across section/sub-tab switches
+  // Single primary scroll container ref + VideoRadar scroll position preservation across tab switches
+  const mainScrollRef = useRef<HTMLElement | null>(null);
   const savedVideoRadarScrollRef = useRef<number>(0);
   const prevWasVideoRadarRef = useRef<boolean>(isVideoRadarVisible);
+  const currentRouteKey = `${activeSection}:${activeSubTabs[activeSection]}`;
+  const prevRouteKeyRef = useRef<string>(currentRouteKey);
 
   useEffect(() => {
     const wasVisible = prevWasVideoRadarRef.current;
     prevWasVideoRadarRef.current = isVideoRadarVisible;
+    const prevRouteKey = prevRouteKeyRef.current;
+    prevRouteKeyRef.current = currentRouteKey;
+    const scroller = mainScrollRef.current;
 
     if (wasVisible && !isVideoRadarVisible) {
-      savedVideoRadarScrollRef.current = window.scrollY;
+      savedVideoRadarScrollRef.current = scroller ? scroller.scrollTop : window.scrollY;
+      scroller?.scrollTo({ top: 0, behavior: 'auto' });
       window.scrollTo({ top: 0, behavior: 'auto' });
     } else if (!wasVisible && isVideoRadarVisible) {
       const targetY = savedVideoRadarScrollRef.current;
       requestAnimationFrame(() => {
-        window.scrollTo({ top: targetY, behavior: 'auto' });
+        if (mainScrollRef.current) {
+          mainScrollRef.current.scrollTop = targetY;
+        }
       });
+    } else if (!isVideoRadarVisible && prevRouteKey !== currentRouteKey) {
+      scroller?.scrollTo({ top: 0, behavior: 'auto' });
     }
-  }, [isVideoRadarVisible]);
+  }, [isVideoRadarVisible, currentRouteKey]);
 
-  // Keep saving VideoRadar scroll position while actively scrolling inside VideoRadar
+  // Keep saving VideoRadar scroll position while actively scrolling inside the unified scroller
   useEffect(() => {
     if (!isVideoRadarVisible) return;
+    const scroller = mainScrollRef.current;
+    if (!scroller) return;
     const onScroll = () => {
-      savedVideoRadarScrollRef.current = window.scrollY;
+      savedVideoRadarScrollRef.current = scroller.scrollTop;
     };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => scroller.removeEventListener('scroll', onScroll);
   }, [isVideoRadarVisible]);
 
   const toggleSidebar = () => {
@@ -136,8 +152,8 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     <div
       id="studio-tour-camera-stage"
       className={`${
-        fullViewportContent ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
-      } relative flex w-full max-w-full overflow-x-hidden bg-[#0B0D10] text-[#F8FAFC]`}
+        fullViewportContent ? 'h-[100dvh] overflow-hidden' : 'h-[100dvh]'
+      } relative flex w-full max-w-full overflow-x-clip bg-[#0B0D10] text-[#F8FAFC]`}
     >
       {/* =========================================================
           DESKTOP COLLAPSIBLE LEFT SIDEBAR (>= 768px)
@@ -324,12 +340,12 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           ========================================================= */}
       <div
         className={`flex-1 min-w-0 flex flex-col ${
-          fullViewportContent ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
+          fullViewportContent ? 'h-[100dvh] overflow-hidden' : 'h-[100dvh]'
         }`}
       >
         {/* DESKTOP TOP SUB-TAB & GLOBAL ACTIONS BAR (>= 768px) */}
         <header
-          className={`hidden md:flex sticky top-0 ${LAYER_CLASS.APP_CHROME} h-14 px-5 bg-[#0B0D10]/92 backdrop-blur-md border-b border-white/[0.08] items-center justify-between gap-4 shrink-0`}
+          className={`hidden md:flex sticky top-0 ${LAYER_CLASS.APP_CHROME} h-14 px-5 bg-[#0B0D10] border-b border-white/[0.08] items-center justify-between gap-4 shrink-0`}
         >
           {/* Left: Sub-Tabs or Section Title */}
           <div className="flex items-center gap-3 min-w-0 overflow-x-auto scrollbar-none">
@@ -429,7 +445,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
         {/* MOBILE 2-ROW STICKY TOP BAR (< 768px) */}
         <header
-          className={`md:hidden sticky top-0 ${LAYER_CLASS.APP_CHROME} bg-[#111419]/95 backdrop-blur-md border-b border-white/[0.08] pt-[env(safe-area-inset-top,0px)] shrink-0`}
+          className={`md:hidden sticky top-0 ${LAYER_CLASS.APP_CHROME} bg-[#111419] border-b border-white/[0.08] pt-[env(safe-area-inset-top,0px)] shrink-0`}
         >
           {/* Row 1: Brand/Section Title + Compact + Note & AI Agent (44px tap targets) */}
           <div className="h-[52px] px-3 flex items-center justify-between gap-2 min-w-0">
@@ -528,14 +544,17 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         {/* System / Sync / Reminder Banners */}
         {banners}
 
-        {/* Main Viewport Stage */}
-        <div
+        {/* Single Primary Scroll Viewport Stage */}
+        <main
+          ref={mainScrollRef}
           id="studio-tour-content-stage"
-          className={
-            fullViewportContent
-              ? 'relative z-10 flex-1 min-h-0 flex flex-col overflow-hidden pb-[calc(72px+env(safe-area-inset-bottom))] md:pb-0'
-              : 'relative z-10 flex-1 min-w-0 pb-[calc(76px+env(safe-area-inset-bottom))] md:pb-6'
-          }
+          data-workspace-scroll-container="true"
+          style={!fullViewportContent ? { WebkitOverflowScrolling: 'touch' } : undefined}
+          className={getWorkspaceScrollStageClassName({
+            fullViewportContent,
+            activeSection,
+            discoverSubTab: activeSubTabs.discover,
+          })}
         >
           {/* Persistent VideoRadar Mount (never unmounts on tab switch — zero lost scroll / zero extra API calls) */}
           <div
@@ -548,7 +567,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
           {/* Active Non-VideoRadar Content */}
           {!isVideoRadarVisible && children}
-        </div>
+        </main>
       </div>
 
       {/* =========================================================
@@ -557,7 +576,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       <nav
         aria-label="Mobile workspace navigation"
         data-testid="workspace-mobile-bottom-nav"
-        className={`md:hidden fixed bottom-0 inset-x-0 ${LAYER_CLASS.APP_CHROME} bg-[#111419]/95 backdrop-blur-md border-t border-white/[0.08]`}
+        className={`md:hidden fixed bottom-0 inset-x-0 ${LAYER_CLASS.SIDE_DRAWER} bg-[#111419] border-t border-white/[0.08]`}
         style={{ paddingBottom: 'max(10px, env(safe-area-inset-bottom))' }}
       >
         <div className="grid grid-cols-5 items-center pt-1.5 px-1">

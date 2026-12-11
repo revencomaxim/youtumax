@@ -65,8 +65,13 @@ import {
 } from './src/db/index.ts';
 import {
   filterPulsePostsByTimeline,
+  normalizeInstagramHandle,
   normalizePulseTimelineWindow,
 } from './src/utils/instagramPulseUtils.ts';
+import {
+  fetchInstagramProfileViaScrapeCreators,
+  getScrapeCreatorsApiKey,
+} from './src/services/reelsDatabaseService.ts';
 import {
   buildPlatformSiteSearchQuery,
   classifyAllowedPlatformFromUrl,
@@ -92,6 +97,7 @@ import {
   clampVoiceDnaWpm,
   detectInstagramStoryRequest,
   sanitizeVoiceDnaProfile,
+  seedDefaultBannedWordsWithExtras,
   type VoiceDnaProfile,
 } from './src/utils/voiceDnaUtils.ts';
 import {
@@ -898,15 +904,23 @@ function formatErrorMessage(err: unknown): {
 } {
   const info = extractUpstreamErrorInfo(err);
   const diag = formatAdminDiagnosticError(err);
-  console.error(`[server] AI error status=${diag.code ?? 'unknown'}: ${diag.summary}`);
 
   if (
     info.rawMessage.includes('GEMINI_API_KEY is not configured') ||
     info.rawMessage.includes('Vertex AI requires GOOGLE_CLOUD_PROJECT') ||
     info.rawMessage.includes('GOOGLE_VERTEX_CREDENTIALS_JSON')
   ) {
-    return { status: 503, message: info.cleanSummary };
+    console.warn(`[server] AI provider not configured (HTTP 503): ${diag.summary}`);
+    return {
+      status: 503,
+      code: 'AI_PROVIDER_NOT_CONFIGURED',
+      message: info.rawMessage.includes('GEMINI_API_KEY is not configured')
+        ? 'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in Settings or enter your personal Gemini key in Settings > AI Engine & Quota.'
+        : info.cleanSummary,
+    };
   }
+
+  console.error(`[server] AI error status=${diag.code ?? 'unknown'}: ${diag.summary}`);
 
   // Only treat genuine rate limit (429 / RESOURCE_EXHAUSTED) or 503 / UNAVAILABLE overload as "High traffic"
   const overloadCheck = isRateLimitOrTransientOverloadError(err);
@@ -2049,6 +2063,8 @@ ${buildFactualPreservationPromptRules(rawThought)}`;
         const nowIso = new Date().toISOString();
         voiceDna = sanitizeVoiceDnaProfile({
           ...parsed,
+          wordsToAvoid: seedDefaultBannedWordsWithExtras(parsed?.wordsToAvoid),
+          bannedWordsCustomized: false,
           enabled: true,
           sampleCount: Math.max(1, validRecordings.length),
           analyzedAt: nowIso,
@@ -13472,7 +13488,7 @@ Output ONLY the clean post text ready to paste into the composer.`;
     rawVideoUrl?: string;
     videoProxyUrl?: string;
     viewCount?: number | null;
-    viewSource?: 'brightdata_api' | 'apify_residential_proxy' | 'user_verified' | 'unavailable';
+    viewSource?: 'brightdata_api' | 'scrapecreators_api' | 'apify_residential_proxy' | 'user_verified' | 'unavailable';
     likeCount?: number;
     commentCount?: number;
     followerCount?: number;
@@ -13488,7 +13504,7 @@ Output ONLY the clean post text ready to paste into the composer.`;
     title: string;
     caption: string;
     viewCount: number | null;
-    viewSource?: 'brightdata_api' | 'apify_residential_proxy' | 'user_verified' | 'unavailable';
+    viewSource?: 'brightdata_api' | 'scrapecreators_api' | 'apify_residential_proxy' | 'user_verified' | 'unavailable';
     views_updated_at?: string | null;
     viewsFetchedAt?: string | null;
     enrichmentStatus?: 'pending' | 'enriched' | 'unavailable';
@@ -13928,6 +13944,73 @@ Output ONLY the clean post text ready to paste into the composer.`;
     bypassCache = false,
     allowBrightDataProfileFallback = true
   ): Promise<InstagramProfileData | null> {
+    const username =
+      extractInstagramUsernameFromProfileUrl(rawInput) ||
+      normalizeInstagramHandle(rawInput);
+    if (!bypassCache && username) {
+      const cached = igProfileCache.get(username);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.value;
+      }
+    }
+
+    // Primary: ScrapeCreators lightweight live profile + Reels sync when SCRAPECREATORS_API_KEY is configured
+    if (username && getScrapeCreatorsApiKey()) {
+      const scProfile = await fetchInstagramProfileViaScrapeCreators(username).catch(() => null);
+      if (scProfile && (scProfile.recentPosts.length > 0 || scProfile.followersCount > 0)) {
+        const nowIso = new Date().toISOString();
+        const recentPosts: InstagramProfilePostSnapshot[] = scProfile.recentPosts.map((rp) => {
+          const hasValidViews = typeof rp.views === 'number' && rp.views > 0;
+          const resolvedTime = resolveAccurateInstagramPostTimestamp(
+            rp.shortcode,
+            rp.takenAt,
+            rp.publishedLabel
+          );
+          return {
+            shortcode: rp.shortcode,
+            url: rp.url,
+            isVideo: true,
+            title: rp.title,
+            caption: rp.caption,
+            viewCount: hasValidViews ? rp.views : null,
+            viewSource: hasValidViews ? 'scrapecreators_api' : 'unavailable',
+            views_updated_at: hasValidViews ? nowIso : null,
+            viewsFetchedAt: hasValidViews ? nowIso : null,
+            enrichmentStatus: hasValidViews ? 'enriched' : 'unavailable',
+            likeCount: rp.likes,
+            commentCount: rp.comments,
+            durationLabel: '0:30',
+            takenAt: resolvedTime.takenAt,
+            publishedLabel: resolvedTime.publishedLabel,
+            rawThumbnailUrl: rp.thumbSourceUrl,
+            thumbnailProxyUrl:
+              buildInstagramImageProxyUrl(rp.thumbSourceUrl) ||
+              `/api/reels/${encodeURIComponent(rp.shortcode)}/thumb`,
+            videoProxyUrl:
+              buildInstagramVideoProxyUrl(rp.videoSourceUrl) ||
+              `/api/reels/${encodeURIComponent(rp.shortcode)}/video`,
+          };
+        });
+        const profileData: InstagramProfileData = {
+          username: scProfile.username,
+          fullName: scProfile.fullName,
+          profileUrl: scProfile.profileUrl,
+          followersCount: scProfile.followersCount,
+          postsCount: scProfile.postsCount,
+          rawProfilePicUrl: scProfile.profilePicUrl,
+          profilePicProxyUrl:
+            buildInstagramImageProxyUrl(scProfile.profilePicUrl) || scProfile.profilePicUrl,
+          fetchedAt: nowIso,
+          recentPosts,
+        };
+        igProfileCache.set(scProfile.username, {
+          value: profileData,
+          expiresAt: Date.now() + 2 * 60_000,
+        });
+        return profileData;
+      }
+    }
+
     const embedProfile = await fetchRealInstagramProfileData(rawInput, bypassCache);
     if (embedProfile && embedProfile.recentPosts.length > 0) {
       return embedProfile;
@@ -13935,7 +14018,6 @@ Output ONLY the clean post text ready to paste into the composer.`;
     if (!allowBrightDataProfileFallback || !isBrightDataConfigured()) {
       return embedProfile;
     }
-    const username = extractInstagramUsernameFromProfileUrl(rawInput);
     if (!username) return embedProfile;
 
     const bd = await fetchInstagramProfileViaBrightData(username).catch(() => null);
@@ -14859,7 +14941,12 @@ Return JSON { "scores": [{ "videoId": "...", "score": 0-10 }] } covering every c
           error: 'Enter a public Instagram handle or profile URL (e.g. @yourhandle).',
         });
       }
-      const profile = await fetchRealInstagramProfileWithBrightDataFallback(handleInput, true, true);
+      const isLightweightSync = Boolean(req.body?.lightweight);
+      const profile = await fetchRealInstagramProfileWithBrightDataFallback(
+        handleInput,
+        true,
+        !isLightweightSync
+      );
 
       if (!profile) {
         return res.status(404).json({
@@ -14881,14 +14968,18 @@ Return JSON { "scores": [{ "videoId": "...", "score": 0-10 }] } covering every c
 
       const { bucketUid } = await resolveEnrichmentBucket(req);
 
-      // Seed any view counts returned directly by Bright Data Profile Scraper (`gd_l1vikfch901nx3by4`)
+      // Seed any view counts returned directly by Bright Data or ScrapeCreators
       for (const p of profile.recentPosts) {
-        if (p.viewSource === 'brightdata_api' && typeof p.viewCount === 'number' && p.viewCount > 0) {
+        if (
+          (p.viewSource === 'brightdata_api' || p.viewSource === 'scrapecreators_api') &&
+          typeof p.viewCount === 'number' &&
+          p.viewCount > 0
+        ) {
           await cacheAuthoritativeInstagramViews({
             bucketUid,
             shortcode: p.shortcode,
             views: p.viewCount,
-            viewSource: 'brightdata_api',
+            viewSource: p.viewSource,
             baseInput: {
               shortcode: p.shortcode,
               url: p.url,
@@ -15056,6 +15147,7 @@ Return JSON { "scores": [{ "videoId": "...", "score": 0-10 }] } covering every c
         let resolvedViewCount: number | null = null;
         let viewSource:
           | 'brightdata_api'
+          | 'scrapecreators_api'
           | 'apify_residential_proxy'
           | 'user_verified'
           | 'unavailable' = 'unavailable';
@@ -15063,6 +15155,9 @@ Return JSON { "scores": [{ "videoId": "...", "score": 0-10 }] } covering every c
         if (Number.isFinite(manualVal) && manualVal > 0) {
           resolvedViewCount = Math.round(manualVal);
           viewSource = 'user_verified';
+        } else if (typeof p.viewCount === 'number' && p.viewCount > 0 && p.viewSource && p.viewSource !== 'unavailable') {
+          resolvedViewCount = Math.round(p.viewCount);
+          viewSource = p.viewSource;
         } else if (cachedViews !== null && cached?.viewSource) {
           resolvedViewCount = cachedViews;
           viewSource = cached.viewSource;
@@ -15249,74 +15344,103 @@ Analyze what performed best and worst across the ${timelineDesc} window (${aiSco
         ? `vdna:on:${voiceDna.version || 1}:${voiceDna.measuredWpm || 132}`
         : 'vdna:off';
 
-      const cachedPulseAi = await runWithPersistentAiCache({
-        taskType: 'daily-pulse',
-        normalizedInput: {
-          username: profile.username,
-          timelineWindow: activeTimelineWindow,
-          followersCount: profile.followersCount,
-          totalViews,
-          totalLikes,
-          totalComments,
-          postSummaryLines,
-        },
-        promptVersion: 'v2',
-        voiceDnaVersion,
-        ttlMs: 12 * 60 * 60 * 1000, // 12h cache tied to exact post metrics snapshot
-        forceRefresh,
-        execute: async () => {
-          const generated = await generateStructuredJson({
-            prompt,
-            task: 'daily-pulse',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                executiveSummary: { type: Type.STRING },
-                weeklyPatterns: { type: Type.ARRAY, items: { type: Type.STRING } },
-                reminders: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      dateKey: { type: Type.STRING },
-                      title: { type: Type.STRING },
-                      notes: { type: Type.STRING },
-                      category: { type: Type.STRING },
-                      priority: { type: Type.STRING },
+      const previousAnalysis = req.body?.previousAnalysis;
+      const hasReusableAnalysis = Boolean(
+        isLightweightSync &&
+          previousAnalysis &&
+          typeof previousAnalysis === 'object' &&
+          typeof previousAnalysis.executiveSummary === 'string' &&
+          previousAnalysis.executiveSummary.trim()
+      );
+
+      let aiResult: any;
+      if (hasReusableAnalysis) {
+        aiResult = previousAnalysis;
+      } else {
+        try {
+          const cachedPulseAi = await runWithPersistentAiCache({
+            taskType: 'daily-pulse',
+            normalizedInput: {
+              username: profile.username,
+              timelineWindow: activeTimelineWindow,
+              followersCount: profile.followersCount,
+              totalViews,
+              totalLikes,
+              totalComments,
+              postSummaryLines,
+            },
+            promptVersion: 'v2',
+            voiceDnaVersion,
+            ttlMs: 12 * 60 * 60 * 1000, // 12h cache tied to exact post metrics snapshot
+            forceRefresh,
+            execute: async () => {
+              const generated = await generateStructuredJson({
+                prompt,
+                task: 'daily-pulse',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    executiveSummary: { type: Type.STRING },
+                    weeklyPatterns: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    reminders: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          dateKey: { type: Type.STRING },
+                          title: { type: Type.STRING },
+                          notes: { type: Type.STRING },
+                          category: { type: Type.STRING },
+                          priority: { type: Type.STRING },
+                        },
+                        required: ['dateKey', 'title', 'notes', 'category', 'priority'],
+                      },
                     },
-                    required: ['dateKey', 'title', 'notes', 'category', 'priority'],
-                  },
-                },
-                boardSuggestions: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      title: { type: Type.STRING },
-                      targetGroup: { type: Type.STRING },
-                      hook: { type: Type.STRING },
-                      content: { type: Type.STRING },
-                      whyItWorks: { type: Type.STRING },
-                      highlights: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    boardSuggestions: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          title: { type: Type.STRING },
+                          targetGroup: { type: Type.STRING },
+                          hook: { type: Type.STRING },
+                          content: { type: Type.STRING },
+                          whyItWorks: { type: Type.STRING },
+                          highlights: { type: Type.ARRAY, items: { type: Type.STRING } },
+                        },
+                        required: ['title', 'targetGroup', 'hook', 'content', 'whyItWorks', 'highlights'],
+                      },
                     },
-                    required: ['title', 'targetGroup', 'hook', 'content', 'whyItWorks', 'highlights'],
                   },
+                  required: ['executiveSummary', 'weeklyPatterns', 'reminders', 'boardSuggestions'],
                 },
-              },
-              required: ['executiveSummary', 'weeklyPatterns', 'reminders', 'boardSuggestions'],
+              });
+              return { data: generated, modelUsed: TIER_2_CREATIVE_MODEL };
             },
           });
-          return { data: generated, modelUsed: TIER_2_CREATIVE_MODEL };
-        },
-      });
-      if (cachedPulseAi.cached) {
-        recordAiRouterCacheHit({
-          byokApiKey: getActiveAiRouterContext().byokApiKey,
-          task: 'daily-pulse',
-          modelUsed: cachedPulseAi.modelUsed,
-        });
+          if (cachedPulseAi.cached) {
+            recordAiRouterCacheHit({
+              byokApiKey: getActiveAiRouterContext().byokApiKey,
+              task: 'daily-pulse',
+              modelUsed: cachedPulseAi.modelUsed,
+            });
+          }
+          aiResult = cachedPulseAi.data;
+        } catch (aiErr) {
+          const aiErrMsg = aiErr instanceof Error ? aiErr.message : String(aiErr || '');
+          const isMissingAiConfig =
+            aiErrMsg.includes('GEMINI_API_KEY is not configured') ||
+            aiErrMsg.includes('Vertex AI requires GOOGLE_CLOUD_PROJECT') ||
+            aiErrMsg.includes('GOOGLE_VERTEX_CREDENTIALS_JSON');
+          if (!isLightweightSync && !isMissingAiConfig) throw aiErr;
+          aiResult = {
+            executiveSummary: `Synced live metrics for @${profile.username} (${profile.followersCount.toLocaleString()} followers, ${aiScopedPosts.length} recent posts, ${totalLikes.toLocaleString()} likes${totalViews ? `, ${totalViews.toLocaleString()} views` : ''}).`,
+            weeklyPatterns: [],
+            reminders: [],
+            boardSuggestions: [],
+          };
+        }
       }
-      const aiResult = cachedPulseAi.data;
 
       const sanitizePulseHypothesisText = (raw: string): string => {
         return String(raw || '')

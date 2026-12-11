@@ -4,9 +4,12 @@ import {
   countPendingSyncIds,
   loadPersistedPendingSyncIds,
   mergeInitialSyncCollection,
+  normalizeSyncSnapshot,
   PENDING_SYNC_QUEUE_STORAGE_KEY,
   reconcileLiveCloudSnapshot,
+  safeGetSnapshotCollection,
   savePersistedPendingSyncIds,
+  SYNC_COLLECTION_KEYS,
 } from './syncMergeUtils';
 
 interface DemoItem {
@@ -142,3 +145,63 @@ test('persisted pending sync queue round-trips cleanly through storage', () => {
   assert.deepEqual(Array.from(loaded.notes), ['n1']);
   assert.equal(countPendingSyncIds(loaded), 3);
 });
+
+test('normalizeSyncSnapshot guarantees valid collections arrays for null, undefined, {}, and malformed payloads', () => {
+  const inputs: unknown[] = [
+    null,
+    undefined,
+    {},
+    [],
+    'corrupted',
+    { collections: null },
+    { collections: [] },
+    { collections: { scripts: null, notes: 'not-an-array', aiBoards: 123 } },
+  ];
+
+  for (const raw of inputs) {
+    const normalized = normalizeSyncSnapshot(raw);
+    assert.equal(typeof normalized.collections, 'object');
+    assert.ok(normalized.collections !== null);
+    for (const col of SYNC_COLLECTION_KEYS) {
+      assert.ok(Array.isArray(normalized.collections[col]), `Expected array for ${col}`);
+      assert.deepEqual(safeGetSnapshotCollection(raw, col), []);
+    }
+    assert.equal(normalized.settings, null);
+    assert.deepEqual(normalized.carouselPhotos, []);
+  }
+
+  // Preserves valid records, extra valid array collections, metadata, settings, and strips null entries
+  const partialWithData = normalizeSyncSnapshot({
+    ok: true,
+    backend: 'cloudsql',
+    version: 3,
+    totalRecords: 2,
+    settings: { ultraEcoMode: true },
+    userProfile: { niche: 'Filmmaking' },
+    carouselPhotos: [{ photoId: 'p1', dataUrl: 'data:image/webp;base64,abc' }, null, 'bad'],
+    collections: {
+      scripts: [null, { id: 's1', title: 'Hook 1' }, 'invalid'],
+      notes: null,
+      legacyExtra: [{ id: 'extra-1' }],
+    },
+  });
+
+  assert.equal(partialWithData.backend, 'cloudsql');
+  assert.equal(partialWithData.version, 3);
+  assert.equal(partialWithData.totalRecords, 2);
+  assert.deepEqual(partialWithData.settings, { ultraEcoMode: true });
+  assert.deepEqual(partialWithData.userProfile, { niche: 'Filmmaking' });
+  assert.equal(partialWithData.carouselPhotos.length, 1);
+  assert.deepEqual(partialWithData.collections.scripts, [{ id: 's1', title: 'Hook 1' }]);
+  assert.deepEqual(partialWithData.collections.notes, []);
+  assert.deepEqual(partialWithData.collections.legacyExtra, [{ id: 'extra-1' }]);
+  assert.deepEqual(safeGetSnapshotCollection(partialWithData, 'scripts'), [{ id: 's1', title: 'Hook 1' }]);
+  assert.deepEqual(safeGetSnapshotCollection(partialWithData, '__proto__'), []);
+
+  // Merge and reconcile helpers also tolerate null/undefined inputs safely
+  const emptyMerge = mergeInitialSyncCollection<DemoItem>(null, undefined);
+  assert.deepEqual(emptyMerge, { merged: [], toUpload: [] });
+  const emptyReconcile = reconcileLiveCloudSnapshot<DemoItem>(undefined, null, null);
+  assert.deepEqual(emptyReconcile, []);
+});
+

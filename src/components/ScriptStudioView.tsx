@@ -1919,7 +1919,7 @@ export const ScriptStudioView: React.FC<ScriptStudioViewProps> = ({
           {isEditorFullscreen && activeScript && (
             <div
               data-testid="script-fullscreen-bar"
-              className="sticky top-0 z-20 mb-3 -mx-3 sm:-mx-8 px-3 sm:px-8 py-2 bg-[#090F13]/95 backdrop-blur-md border-b border-[#1E2E37] flex items-center justify-between gap-2"
+              className="sticky top-0 z-20 mb-3 -mt-[max(0.75rem,env(safe-area-inset-top))] -mx-3 sm:-mx-8 px-3 sm:px-8 pt-[calc(0.5rem+max(0.75rem,env(safe-area-inset-top)))] pb-2 bg-[#090F13] border-b border-[#1E2E37] flex items-center justify-between gap-2"
             >
               <div className="flex items-center gap-2 min-w-0">
                 <span className="font-mono text-[10px] uppercase tracking-wider text-[#F28C28] shrink-0">

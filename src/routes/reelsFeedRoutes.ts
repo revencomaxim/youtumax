@@ -132,6 +132,9 @@ function classifyReelsRouteError(err: unknown): { status: number; error: string;
   ) {
     return { status: 503, error: raw, code: 'REELS_BACKEND_UNCONFIGURED' };
   }
+  if (lower.includes('authentication required') || lower.includes('sign in required')) {
+    return { status: 401, error: raw, code: 'AUTH_REQUIRED' };
+  }
   if (
     lower.includes('invalid instagram') ||
     lower.includes('could not find a valid instagram') ||
@@ -269,7 +272,19 @@ export function createReelsFeedRouter() {
     try {
       const q = req.query;
       const userId = getAuthenticatedUserId(req);
-      const tab = parseFeedTab(q.tab, q.vaultOnly);
+      const rawFeedMode =
+        typeof q.feed_mode === 'string'
+          ? q.feed_mode.trim().toLowerCase()
+          : typeof q.feedMode === 'string'
+            ? q.feedMode.trim().toLowerCase()
+            : '';
+      const feedMode: 'discover' | 'for_you' | undefined =
+        rawFeedMode === 'for_you' || rawFeedMode === 'foryou' || rawFeedMode === 'for-you'
+          ? 'for_you'
+          : rawFeedMode === 'discover'
+            ? 'discover'
+            : undefined;
+      const tab = feedMode === 'for_you' ? 'tracked' : parseFeedTab(q.tab, q.vaultOnly);
       const rawNiche =
         typeof q.nicheKey === 'string'
           ? q.nicheKey
@@ -277,12 +292,46 @@ export function createReelsFeedRouter() {
             ? q.niche
             : '';
       const nicheKey = normalizeNicheKey(rawNiche) || undefined;
+      const rawNicheKeywords =
+        typeof q.niche_keywords === 'string'
+          ? q.niche_keywords
+          : typeof q.nicheKeywords === 'string'
+            ? q.nicheKeywords
+            : '';
+      const nicheKeywords = rawNicheKeywords
+        ? rawNicheKeywords
+            .split(',')
+            .map((k) => k.trim().slice(0, 60))
+            .filter((k) => k.length >= 2)
+            .slice(0, 16)
+        : undefined;
+      const rawExcludeShortcodes =
+        typeof q.exclude_shortcodes === 'string'
+          ? q.exclude_shortcodes
+          : typeof q.excludeShortcodes === 'string'
+            ? q.excludeShortcodes
+            : '';
+      const excludeShortcodes = rawExcludeShortcodes
+        ? rawExcludeShortcodes
+            .split(',')
+            .map((c) => c.trim().slice(0, 48))
+            .filter((c) => /^[A-Za-z0-9_-]{3,48}$/.test(c))
+            .slice(0, 200)
+        : undefined;
 
       const params: ReelsFeedQueryParams = {
         userId,
         tab,
+        feedMode,
         nicheKey,
+        nicheKeywords,
+        allowProfileFallback:
+          q.profileFallback === 'true' ||
+          q.profileFallback === '1' ||
+          q.allowProfileFallback === 'true' ||
+          q.allowProfileFallback === '1',
         includeAllNiches: q.includeAllNiches === 'true' || q.includeAllNiches === '1',
+        excludeShortcodes,
         channels: parseChannelsParam(q.channels),
         minOutlier: parseOptionalNumber(q.minOutlier, { min: 0, max: 10000 }),
         maxOutlier: parseOptionalNumber(q.maxOutlier, { min: 0, max: 10000 }),
@@ -481,7 +530,16 @@ export function createReelsFeedRouter() {
           string,
           unknown
         >;
-        const tab = parseFeedTab(body.tab, body.vaultOnly);
+        const rawFeedMode =
+          typeof body.feed_mode === 'string'
+            ? body.feed_mode.trim().toLowerCase()
+            : typeof body.feedMode === 'string'
+              ? body.feedMode.trim().toLowerCase()
+              : '';
+        const tab =
+          rawFeedMode === 'for_you' || rawFeedMode === 'foryou'
+            ? 'tracked'
+            : parseFeedTab(body.tab, body.vaultOnly);
         const nicheLabel =
           typeof body.nicheLabel === 'string'
             ? body.nicheLabel.trim().slice(0, 120)
@@ -593,8 +651,14 @@ export function createReelsFeedRouter() {
 
         const analysisInput: OnboardingRadarAnalysisInput = {
           niche: typeof body.niche === 'string' ? body.niche.trim().slice(0, 180) : undefined,
-          niches: toStringArray(body.niches),
-          customNiches: toStringArray(body.customNiches),
+          niches: toStringArray(body.niches, 16),
+          secondaryNiches: toStringArray(body.secondaryNiches, 12),
+          customNiches: toStringArray(body.customNiches, 16),
+          contentFormats: toStringArray(body.contentFormats, 10),
+          uniquePerspective:
+            typeof body.uniquePerspective === 'string'
+              ? body.uniquePerspective.trim().slice(0, 400)
+              : undefined,
           occupationsSkills: toStringArray(body.occupationsSkills),
           businessModels: toStringArray(body.businessModels, 6),
           brandVoices: toStringArray(body.brandVoices, 6),
@@ -799,7 +863,8 @@ export function createReelsFeedRouter() {
 
   /**
    * POST /api/reels/track-channel
-   * Persists the creator handle in `public.user_tracked_channels` and syncs their Reels via 12h cache.
+   * Explicitly persists the creator handle in `public.user_tracked_channels` for the verified user
+   * and syncs their Reels via 12h cache. Never accepts userId from request body/query.
    */
   router.post(
     '/api/reels/track-channel',
@@ -807,6 +872,12 @@ export function createReelsFeedRouter() {
     async (req: AuthRequest, res: Response) => {
       try {
         const userId = getAuthenticatedUserId(req);
+        if (!userId) {
+          return res.status(401).json({
+            error: 'Authentication required to track a creator.',
+            code: 'AUTH_REQUIRED',
+          });
+        }
         const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
           string,
           unknown
@@ -834,6 +905,12 @@ export function createReelsFeedRouter() {
   const handleUntrackChannel = async (req: AuthRequest, res: Response) => {
     try {
       const userId = getAuthenticatedUserId(req);
+      if (!userId) {
+        return res.status(401).json({
+          error: 'Authentication required to untrack a creator.',
+          code: 'AUTH_REQUIRED',
+        });
+      }
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
         string,
         unknown
@@ -861,7 +938,8 @@ export function createReelsFeedRouter() {
 
   /**
    * POST /api/reels/sync-channel
-   * Tracks & syncs an Instagram creator handle (persists in user_tracked_channels when authenticated).
+   * Syncs a public Instagram creator's Reels into the global library.
+   * Never implicitly adds the creator to `user_tracked_channels` unless `track: true` is explicitly passed.
    */
   router.post(
     '/api/reels/sync-channel',
@@ -882,9 +960,17 @@ export function createReelsFeedRouter() {
           });
         }
         const force = body.force === true;
-        const result = userId
-          ? await trackUserChannel({ userId, handle, force })
-          : await syncCreatorChannel({ handle, force });
+        const explicitTrack = body.track === true;
+        if (explicitTrack && !userId) {
+          return res.status(401).json({
+            error: 'Authentication required to track a creator.',
+            code: 'AUTH_REQUIRED',
+          });
+        }
+        const result =
+          explicitTrack && userId
+            ? await trackUserChannel({ userId, handle, force })
+            : await syncCreatorChannel({ handle, force });
         return res.json(result);
       } catch (err) {
         const { status, error, code } = classifyReelsRouteError(err);

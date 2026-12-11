@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   BookmarkCheck,
@@ -10,17 +10,36 @@ import {
   Pause,
   Play,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Volume2,
   X,
 } from 'lucide-react';
 import { aiFetch } from '../utils/aiClientUtils';
-import type { AudioLibrarySortMode, GlobalAudioTrackRow } from '../utils/audioLibraryUtils';
+import {
+  computeAudioTrendScore,
+  extractCreatorDnaAudioSignals,
+  sortAudioTracks,
+  type AudioLibrarySortMode,
+  type GlobalAudioTrackRow,
+} from '../utils/audioLibraryUtils';
+import {
+  countSavedSoundsFilters,
+  filterAndSortSavedSounds,
+  type SavedSoundsSortOption,
+  type SavedSoundsTrackFilter,
+} from '../utils/vaultFilterUtils';
+import { VaultControlBar } from './vault/VaultControlBar';
+import type { CreatorProfile } from '../utils/onboardingUtils';
+import type { BrandProfile } from '../types/aiBoard';
 import { formatCompactMetric, type GlobalReelItem } from '../types/reelsFeed';
 
 interface SoundsLibraryViewProps {
   mode: 'library' | 'saved';
+  creatorProfile?: CreatorProfile | null;
+  activeBrand?: BrandProfile | null;
+  onOpenCreatorDna?: () => void;
   onOpenSoundLab?: () => void;
   onOpenDiscoverSounds?: () => void;
   onSelectReel?: (reel: GlobalReelItem) => void;
@@ -28,6 +47,7 @@ interface SoundsLibraryViewProps {
 }
 
 const SORT_OPTIONS: Array<{ id: AudioLibrarySortMode; label: string }> = [
+  { id: 'for_your_dna', label: 'For Your DNA' },
   { id: 'trending', label: 'Trending' },
   { id: 'most_used', label: 'Most Used' },
   { id: 'newest', label: 'Newest' },
@@ -44,6 +64,9 @@ function formatDurationMs(ms: number | null | undefined): string {
 
 export const SoundsLibraryView: React.FC<SoundsLibraryViewProps> = ({
   mode,
+  creatorProfile,
+  activeBrand,
+  onOpenCreatorDna,
   onOpenSoundLab,
   onOpenDiscoverSounds,
   onSelectReel,
@@ -58,6 +81,38 @@ export const SoundsLibraryView: React.FC<SoundsLibraryViewProps> = ({
   const [pulling, setPulling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  // Vault Saved Sounds client-side filter & sort state (strictly scoped to mode === 'saved')
+  const [savedSortBy, setSavedSortBy] = useState<SavedSoundsSortOption>('saved_order');
+  const [savedTrackFilter, setSavedTrackFilter] = useState<SavedSoundsTrackFilter>('all');
+
+  const savedActiveFilterCount = useMemo(
+    () => countSavedSoundsFilters({ sortBy: savedSortBy, trackFilter: savedTrackFilter }),
+    [savedSortBy, savedTrackFilter]
+  );
+
+  const displayedTracks = useMemo(
+    () =>
+      mode === 'saved'
+        ? filterAndSortSavedSounds(tracks, {
+            sortBy: savedSortBy,
+            trackFilter: savedTrackFilter,
+          })
+        : tracks,
+    [mode, tracks, savedSortBy, savedTrackFilter]
+  );
+
+  const handleResetSavedFilters = () => {
+    setSavedSortBy('saved_order');
+    setSavedTrackFilter('all');
+    setSearchQuery('');
+  };
+
+  const dnaSignals = useMemo(
+    () => extractCreatorDnaAudioSignals(creatorProfile, activeBrand),
+    [creatorProfile, activeBrand]
+  );
+  const dnaSignalsKey = useMemo(() => JSON.stringify(dnaSignals || null), [dnaSignals]);
 
   // Audio playback
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -92,6 +147,19 @@ export const SoundsLibraryView: React.FC<SoundsLibraryViewProps> = ({
           offset: '0',
         });
         if (effectiveQ) params.set('q', effectiveQ);
+        if (dnaSignals) {
+          if (dnaSignals.niche) params.set('dna_niche', dnaSignals.niche);
+          if (dnaSignals.subNiches?.length) {
+            params.set('dna_sub_niches', dnaSignals.subNiches.join(','));
+          }
+          if (dnaSignals.tone) params.set('dna_tone', dnaSignals.tone);
+          if (dnaSignals.pillars?.length) {
+            params.set('dna_pillars', dnaSignals.pillars.join(','));
+          }
+          if (dnaSignals.keywords?.length) {
+            params.set('dna_keywords', dnaSignals.keywords.join(','));
+          }
+        }
 
         const res = await aiFetch(`/api/audio/library?${params.toString()}`, {
           method: 'GET',
@@ -104,7 +172,19 @@ export const SoundsLibraryView: React.FC<SoundsLibraryViewProps> = ({
         if (!res.ok) {
           throw new Error(data.error || 'Could not load sounds library.');
         }
-        setTracks(Array.isArray(data.tracks) ? data.tracks : []);
+        const incomingTracks = Array.isArray(data.tracks) ? data.tracks : [];
+        // Preserve backend sort order; apply deterministic client scoring fallback only if backend omitted DNA metadata while DNA is configured
+        const needsClientDnaFallback =
+          Boolean(dnaSignals) &&
+          effectiveSort === 'for_your_dna' &&
+          incomingTracks.length > 0 &&
+          incomingTracks.every((t) => t.dna_match === undefined);
+
+        setTracks(
+          needsClientDnaFallback
+            ? sortAudioTracks(incomingTracks, effectiveSort, { dnaContext: dnaSignals })
+            : incomingTracks
+        );
         setTotalCached(typeof data.total_cached === 'number' ? data.total_cached : 0);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to load sounds library.');
@@ -112,7 +192,8 @@ export const SoundsLibraryView: React.FC<SoundsLibraryViewProps> = ({
         setLoading(false);
       }
     },
-    [mode, sort, debouncedQuery]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mode, sort, debouncedQuery, dnaSignalsKey]
   );
 
   useEffect(() => {
@@ -227,10 +308,14 @@ export const SoundsLibraryView: React.FC<SoundsLibraryViewProps> = ({
         throw new Error(data.error || 'Live audio pull failed.');
       }
       if (Array.isArray(data.tracks) && data.tracks.length > 0) {
-        setTracks(data.tracks);
         setStatusNotice(
           data.warning || `Synced ${data.tracks.length} audio tracks into Sounds Library.`
         );
+        if (pullMode === 'trending' || sort === 'saved' || sort === 'for_your_dna') {
+          await fetchTracks();
+        } else {
+          setTracks(sortAudioTracks(data.tracks, sort, { dnaContext: dnaSignals }));
+        }
       } else {
         setStatusNotice(data.warning || 'No new matching audio tracks found.');
         await fetchTracks();
@@ -276,134 +361,251 @@ export const SoundsLibraryView: React.FC<SoundsLibraryViewProps> = ({
   return (
     <div
       data-testid={mode === 'saved' ? 'vault-saved-sounds-view' : 'discover-sounds-library-view'}
-      className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5 min-w-0"
+      className={
+        mode === 'saved'
+          ? 'max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-3 pb-[calc(24px+env(safe-area-inset-bottom))] sm:py-5 space-y-4 min-w-0 overflow-x-hidden'
+          : 'max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5 min-w-0'
+      }
     >
-      {/* Header Row */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 border-b border-white/[0.08]">
-        <div className="min-w-0">
-          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-[#F8FAFC]">
-            {mode === 'saved' ? 'Saved Sounds' : 'Sounds Library'}
-          </h1>
-          <p className="text-xs sm:text-sm text-[#A1A1AA] mt-1">
-            {mode === 'saved'
-              ? 'Bookmarked audio tracks ready for your next shoot or edit.'
-              : `Rising Instagram audio indexed from breakout Reels · ${totalCached.toLocaleString()} cached tracks.`}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {mode === 'library' && (
-            <button
-              type="button"
-              disabled={pulling}
-              onClick={() => void handlePullAudio('trending')}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[#0B0D10] text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
-            >
-              {pulling ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="w-3.5 h-3.5" />
-              )}
-              <span>Pull Trending</span>
-            </button>
-          )}
-          {mode === 'library' && onOpenSoundLab && (
-            <button
-              type="button"
-              onClick={onOpenSoundLab}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-white/[0.08] bg-[#111419] hover:border-amber-500/40 text-xs font-medium text-[#F8FAFC] cursor-pointer whitespace-nowrap"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              <span>AI Sound Lab</span>
-            </button>
-          )}
-          {mode === 'saved' && onOpenDiscoverSounds && (
-            <button
-              type="button"
-              onClick={onOpenDiscoverSounds}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[#0B0D10] text-xs font-semibold cursor-pointer whitespace-nowrap"
-            >
-              <Music className="w-3.5 h-3.5" />
-              <span>Browse Sounds Library</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Search + Sort Controls */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (mode === 'library' && searchQuery.trim()) {
-              void handlePullAudio('search');
-            } else {
-              void fetchTracks({ q: searchQuery.trim() });
-            }
-          }}
-          className="flex items-center gap-2 flex-1 min-w-0"
-        >
-          <div className="relative flex-1 min-w-0">
-            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#71717A]" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                mode === 'saved'
-                  ? 'Filter saved tracks by title or artist...'
-                  : 'Search song, artist, mood, or paste Instagram audio/reel URL...'
-              }
-              className="w-full min-w-0 rounded-lg border border-white/[0.08] bg-[#111419] pl-9 pr-8 py-2.5 text-base sm:text-sm text-[#F8FAFC] placeholder:text-[#71717A] focus:border-amber-500/60 focus:outline-none"
-            />
-            {searchQuery && (
+      {mode === 'saved' ? (
+        <VaultControlBar
+          tabKey="vault-saved-sounds"
+          testIdPrefix="vault-saved-sounds"
+          searchValue={searchQuery}
+          onSearchChange={setSearchQuery}
+          onSearchSubmit={() => void fetchTracks({ q: searchQuery.trim() })}
+          searchPlaceholder="Search saved sounds by title or artist..."
+          searchAriaLabel="Search saved sounds"
+          activeFilterCount={savedActiveFilterCount}
+          onResetFilters={handleResetSavedFilters}
+          filtersTitle="Saved Sounds Filters"
+          primaryAction={
+            onOpenDiscoverSounds ? (
               <button
                 type="button"
-                aria-label="Clear sound search"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#71717A] hover:text-[#F8FAFC] cursor-pointer"
+                data-testid="vault-saved-sounds-browse-btn"
+                onClick={onOpenDiscoverSounds}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3.5 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[#0B0D10] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <Music className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Browse</span>
+              </button>
+            ) : undefined
+          }
+          filtersContent={
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <span className="block font-mono text-[11px] uppercase tracking-[0.08em] text-[#8D99A6]">
+                  Sort Saved Tracks
+                </span>
+                <div
+                  role="group"
+                  aria-label="Sort saved sounds"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {(
+                    [
+                      { id: 'saved_order', label: 'Recently Saved' },
+                      { id: 'most_used', label: 'Most Used' },
+                      { id: 'highest_views', label: 'Highest Views' },
+                      { id: 'title_asc', label: 'Title A–Z' },
+                    ] as ReadonlyArray<{ id: SavedSoundsSortOption; label: string }>
+                  ).map((opt) => {
+                    const active = savedSortBy === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setSavedSortBy(opt.id)}
+                        className={`min-h-[34px] px-3 py-1 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-[#F59E0B]/15 border-[#F59E0B]/45 text-[#F59E0B] font-semibold'
+                            : 'bg-[#0B0D10] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-3 border-t border-white/[0.08]">
+                <span className="block font-mono text-[11px] uppercase tracking-[0.08em] text-[#8D99A6]">
+                  Track Filter
+                </span>
+                <div
+                  role="group"
+                  aria-label="Filter saved sounds"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {(
+                    [
+                      { id: 'all', label: 'All Saved' },
+                      { id: 'has_preview', label: 'Has Audio Preview' },
+                      { id: 'music_only', label: 'Music Tracks Only' },
+                    ] as ReadonlyArray<{ id: SavedSoundsTrackFilter; label: string }>
+                  ).map((opt) => {
+                    const active = savedTrackFilter === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setSavedTrackFilter(opt.id)}
+                        className={`min-h-[34px] px-3 py-1 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-[#F59E0B]/15 border-[#F59E0B]/45 text-[#F59E0B] font-semibold'
+                            : 'bg-[#0B0D10] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          }
+        />
+      ) : (
+        <>
+          {/* Header Row */}
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 border-b border-white/[0.08]">
+            <div className="min-w-0">
+              <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-[#F8FAFC]">
+                Sounds Library
+              </h1>
+              <p className="text-xs sm:text-sm text-[#A1A1AA] mt-1">
+                {`Rising Instagram audio indexed from breakout Reels · ${totalCached.toLocaleString()} cached tracks.`}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={pulling}
+                onClick={() => void handlePullAudio('trending')}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[#0B0D10] text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                {pulling ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>Pull Trending</span>
+              </button>
+              {onOpenSoundLab && (
+                <button
+                  type="button"
+                  onClick={onOpenSoundLab}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-white/[0.08] bg-[#111419] hover:border-amber-500/40 text-xs font-medium text-[#F8FAFC] cursor-pointer whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                  <span>AI Sound Lab</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Search + Sort Controls */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (searchQuery.trim()) {
+                  void handlePullAudio('search');
+                } else {
+                  void fetchTracks({ q: searchQuery.trim() });
+                }
+              }}
+              className="flex items-center gap-2 flex-1 min-w-0"
+            >
+              <div className="relative flex-1 min-w-0">
+                <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#71717A]" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search song, artist, mood, or paste Instagram audio/reel URL..."
+                  className="w-full min-w-0 rounded-lg border border-white/[0.08] bg-[#111419] pl-9 pr-8 py-2.5 text-base sm:text-sm text-[#F8FAFC] placeholder:text-[#71717A] focus:border-amber-500/60 focus:outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="Clear sound search"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#71717A] hover:text-[#F8FAFC] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={pulling || !searchQuery.trim()}
+                className="min-h-[42px] px-3.5 py-2 rounded-lg border border-white/[0.1] bg-[#111419] hover:border-amber-500/50 text-xs font-semibold text-[#F8FAFC] disabled:opacity-45 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {pulling ? 'Pulling...' : 'Pull Live'}
+              </button>
+            </form>
+
+            <div
+              role="group"
+              aria-label="Sort audio tracks"
+              className="flex items-center gap-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] rounded-lg border border-white/[0.08] bg-[#111419] p-1 max-w-full shrink-0"
+            >
+              {SORT_OPTIONS.map((opt) => {
+                const active = sort === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`sounds-sort-tab-${opt.id}`}
+                    aria-pressed={active}
+                    onClick={() => setSort(opt.id)}
+                    className={`min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[#F59E0B] text-[#0B0D10] font-semibold'
+                        : 'text-[#A1A1AA] hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Calm 1-line Creator DNA guidance on For Your DNA when DNA is unconfigured or has no direct matches */}
+      {mode === 'library' && sort === 'for_your_dna' && !loading && tracks.length > 0 && (() => {
+        const dnaMatchCount = tracks.filter((t) => t.dna_match === true).length;
+        if (dnaSignals && dnaMatchCount > 0) return null;
+        return (
+          <div
+            data-testid="sounds-dna-fallback-note"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-[#111419] px-3.5 py-2 text-xs text-[#A1A1AA]"
+          >
+            <span className="min-w-0">
+              {!dnaSignals
+                ? 'Showing top high-traction audio. Add your niche and tone in Creator DNA to unlock personalized DNA Match picks.'
+                : `No direct audio matches for ${dnaSignals.niche || 'your Creator DNA'} yet — showing top high-traction tracks.`}
+            </span>
+            {onOpenCreatorDna && (
+              <button
+                type="button"
+                onClick={onOpenCreatorDna}
+                className="shrink-0 font-medium text-[#F59E0B] hover:text-amber-300 cursor-pointer whitespace-nowrap"
+              >
+                Tune Creator DNA →
               </button>
             )}
           </div>
-          {mode === 'library' && (
-            <button
-              type="submit"
-              disabled={pulling || !searchQuery.trim()}
-              className="min-h-[42px] px-3.5 py-2 rounded-lg border border-white/[0.1] bg-[#111419] hover:border-amber-500/50 text-xs font-semibold text-[#F8FAFC] disabled:opacity-45 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              {pulling ? 'Pulling...' : 'Pull Live'}
-            </button>
-          )}
-        </form>
-
-        {mode === 'library' && (
-          <div
-            role="group"
-            aria-label="Sort audio tracks"
-            className="flex items-center gap-1 overflow-x-auto scrollbar-none rounded-lg border border-white/[0.08] bg-[#111419] p-1 max-w-full shrink-0"
-          >
-            {SORT_OPTIONS.map((opt) => {
-              const active = sort === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setSort(opt.id)}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    active
-                      ? 'bg-[#F59E0B] text-[#0B0D10] font-semibold'
-                      : 'text-[#A1A1AA] hover:text-[#F8FAFC]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+        );
+      })()}
 
       {statusNotice && (
         <div
@@ -447,15 +649,21 @@ export const SoundsLibraryView: React.FC<SoundsLibraryViewProps> = ({
             />
           ))}
         </div>
-      ) : tracks.length === 0 ? (
-        <div className="rounded-xl border border-white/[0.08] bg-[#111419] px-5 py-12 text-center space-y-3">
+      ) : displayedTracks.length === 0 ? (
+        <div className="rounded-xl border border-white/[0.08] bg-[#111419] px-5 py-10 text-center space-y-3">
           <Volume2 className="w-7 h-7 text-amber-400 mx-auto" />
           <div className="text-sm font-semibold text-[#F8FAFC]">
-            {mode === 'saved' ? 'No saved sounds yet' : 'No matching sounds in library yet'}
+            {mode === 'saved'
+              ? savedActiveFilterCount > 0 || searchQuery.trim()
+                ? 'No saved sounds match your filters'
+                : 'No saved sounds yet'
+              : 'No matching sounds in library yet'}
           </div>
           <p className="text-xs text-[#A1A1AA] max-w-md mx-auto">
             {mode === 'saved'
-              ? 'Bookmark rising audio tracks from Discover → Sounds Library to build your personal edit crate.'
+              ? savedActiveFilterCount > 0 || searchQuery.trim()
+                ? 'Clear your search or reset active filters to view all saved audio tracks.'
+                : 'Bookmark rising audio tracks from Discover → Sounds Library to build your personal edit crate.'
               : 'Pull trending Instagram audio or paste an Instagram Reel/Audio link above to populate the library.'}
           </p>
           {mode === 'library' ? (
@@ -467,6 +675,15 @@ export const SoundsLibraryView: React.FC<SoundsLibraryViewProps> = ({
             >
               <RefreshCw className={`w-3.5 h-3.5 ${pulling ? 'animate-spin' : ''}`} />
               <span>Pull Trending Sounds</span>
+            </button>
+          ) : savedActiveFilterCount > 0 || searchQuery.trim() ? (
+            <button
+              type="button"
+              onClick={handleResetSavedFilters}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[#0B0D10] text-xs font-semibold cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Filters</span>
             </button>
           ) : (
             onOpenDiscoverSounds && (
@@ -483,7 +700,7 @@ export const SoundsLibraryView: React.FC<SoundsLibraryViewProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {tracks.map((track) => {
+          {displayedTracks.map((track) => {
             const isPlaying = playingId === track.audio_id;
             const isLoadingAudio = audioLoadingId === track.audio_id;
             const isExpanded = expandedAudioId === track.audio_id;
@@ -531,11 +748,35 @@ export const SoundsLibraryView: React.FC<SoundsLibraryViewProps> = ({
 
                   {/* Track Meta */}
                   <div className="flex-1 min-w-0">
-                    <div className="text-sm font-semibold text-[#F8FAFC] truncate">
-                      {track.title || 'Untitled Audio'}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="text-sm font-semibold text-[#F8FAFC] truncate">
+                        {track.title || 'Untitled Audio'}
+                      </div>
+                      {track.dna_match === true && (
+                        <span
+                          data-testid={`sound-dna-match-badge-${track.audio_id}`}
+                          title={
+                            track.dna_match_reasons?.length
+                              ? track.dna_match_reasons.join(' · ')
+                              : 'Matches your Creator DNA'
+                          }
+                          className="inline-flex items-center font-mono uppercase text-[10px] tracking-wider px-2 py-0.5 rounded-full bg-[#F59E0B]/12 text-[#F59E0B] border border-[#F59E0B]/30 whitespace-nowrap shrink-0"
+                        >
+                          DNA Match
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-[#A1A1AA] truncate mt-0.5">
                       {track.artist || (track.is_original ? 'Original Audio' : 'Unknown Artist')}
+                      {sort === 'for_your_dna' &&
+                        track.dna_match === true &&
+                        track.dna_match_reasons &&
+                        track.dna_match_reasons.length > 0 && (
+                          <span className="text-[#F59E0B]/80">
+                            {' '}
+                            · {track.dna_match_reasons.join(' · ')}
+                          </span>
+                        )}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-[#71717A] mt-1.5">
                       <span>{track.usage_count.toLocaleString()} uses</span>
@@ -551,7 +792,8 @@ export const SoundsLibraryView: React.FC<SoundsLibraryViewProps> = ({
                           <span>{durationStr}</span>
                         </>
                       ) : null}
-                      {track.is_trending ? (
+                      {computeAudioTrendScore(track).qualifies &&
+                      (track.is_trending || (track.avg_reel_views ?? 0) >= 50_000) ? (
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="text-amber-400">Rising</span>

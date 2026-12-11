@@ -27,7 +27,10 @@ import {
 } from 'lucide-react';
 import {
   computePulseWindowMetrics,
+  formatInstagramHandleDisplay,
+  formatPulseUpdatedLabel,
   formatPulseWindowDateRange,
+  isPlaceholderInstagramHandle,
   matchImportedViewEntriesToPosts,
   normalizePulseTimelineWindow,
   parseImportedViewsPayload,
@@ -54,9 +57,10 @@ interface DailyInstagramPulsePanelProps {
   pulseState: InstagramDailyPulseState;
   isSyncing: boolean;
   error: string | null;
+  connectedIgHandle?: string | null;
   compact?: boolean;
   onChangeInstagramUrl: (nextUrl: string) => void;
-  onToggleAutoSyncDaily: (enabled: boolean) => void;
+  onToggleAutoSyncDaily?: (enabled: boolean) => void;
   onChangeTimelineWindow?: (timelineWindow: PulseTimelineWindow) => void;
   onSyncNow: (overrideUrl?: string, options?: { forceRefresh?: boolean }) => Promise<void>;
   onScheduleReminder: (reminder: InstagramPulseReminder) => void;
@@ -88,9 +92,9 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
   pulseState,
   isSyncing,
   error,
+  connectedIgHandle,
   compact = false,
   onChangeInstagramUrl,
-  onToggleAutoSyncDaily,
   onChangeTimelineWindow,
   onSyncNow,
   onScheduleReminder,
@@ -106,7 +110,21 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
   onDissectOutlierInsight,
 }) => {
   const { t } = useLanguage();
-  const [urlInput, setUrlInput] = useState(pulseState.instagramUrlOrHandle || '');
+  const resolvedSavedHandle = React.useMemo(() => {
+    const rawPulse = !isPlaceholderInstagramHandle(pulseState.instagramUrlOrHandle)
+      ? pulseState.instagramUrlOrHandle
+      : '';
+    const rawConnected = !isPlaceholderInstagramHandle(connectedIgHandle)
+      ? connectedIgHandle || ''
+      : '';
+    const rawCandidate = rawPulse || rawConnected || '';
+    if (!rawCandidate || isPlaceholderInstagramHandle(rawCandidate)) return '';
+    return formatInstagramHandleDisplay(rawCandidate) || rawCandidate.trim();
+  }, [connectedIgHandle, pulseState.instagramUrlOrHandle]);
+
+  const [urlInput, setUrlInput] = useState(resolvedSavedHandle);
+  const hasUserEditedHandleRef = React.useRef(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [playingShortcode, setPlayingShortcode] = useState<string | null>(null);
   const [editingViewsShortcode, setEditingViewsShortcode] = useState<string | null>(null);
   const [viewsDraftInput, setViewsDraftInput] = useState<string>('');
@@ -125,11 +143,18 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
   const handleInputRef = React.useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
-    if (pulseState.instagramUrlOrHandle && pulseState.instagramUrlOrHandle !== urlInput) {
-      setUrlInput(pulseState.instagramUrlOrHandle);
+    if (!hasUserEditedHandleRef.current && resolvedSavedHandle && resolvedSavedHandle !== urlInput) {
+      setUrlInput(resolvedSavedHandle);
       setEmptyHandleError(null);
     }
-  }, [pulseState.instagramUrlOrHandle]);
+  }, [resolvedSavedHandle, urlInput]);
+
+  React.useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   React.useEffect(() => {
     if (pulseState.timelineWindow) {
@@ -176,14 +201,17 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
   const handleSubmitSync = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = urlInput.trim();
-    if (!cleaned) {
+    if (!cleaned || isPlaceholderInstagramHandle(cleaned)) {
       setEmptyHandleError('Enter an Instagram @handle or profile URL before syncing.');
       handleInputRef.current?.focus();
       return;
     }
+    const formatted = formatInstagramHandleDisplay(cleaned) || cleaned;
+    hasUserEditedHandleRef.current = false;
+    setUrlInput(formatted);
     setEmptyHandleError(null);
-    onChangeInstagramUrl(cleaned);
-    void onSyncNow(cleaned);
+    onChangeInstagramUrl(formatted);
+    void onSyncNow(formatted);
   };
 
   const openViewsEditor = (shortcode: string, currentViews: number | null) => {
@@ -378,24 +406,32 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
   ];
   const sevenDaysAgoSec = Math.floor(Date.now() / 1000) - 7 * 86400;
 
+  const lastSyncedIso = pulseState.lastSyncedAt || snapshot?.syncedAt || null;
+  const freshnessLabel = formatPulseUpdatedLabel(lastSyncedIso, nowMs);
+  const isJustSynced = Boolean(
+    lastSyncedIso &&
+      Number.isFinite(Date.parse(lastSyncedIso)) &&
+      Math.max(0, nowMs - Date.parse(lastSyncedIso)) < 60_000
+  );
+
   return (
     <section
       data-testid="daily-instagram-pulse-panel"
       data-tour="ig-pulse-panel"
-      className={`rounded-2xl border border-[#1E2E37] bg-[#0B1217] text-[#F1F5F6] overflow-visible ${
-        compact ? 'p-4 space-y-4' : 'p-5 sm:p-6 space-y-5'
+      className={`min-w-0 max-w-full rounded-2xl border border-white/[0.08] bg-[#111419] text-[#F1F5F6] overflow-x-clip ${
+        compact ? 'p-4 space-y-4' : 'p-4 sm:p-6 space-y-5'
       }`}
     >
       {/* Top Bar + Dedicated Account Tag & Timeline Filter Strip */}
-      <form onSubmit={handleSubmitSync} className="space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+      <form onSubmit={handleSubmitSync} className="space-y-4 min-w-0">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0">
           <div className="flex items-start gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#F58529] via-[#DD2A7B] to-[#8134AF] flex items-center justify-center shrink-0 shadow-lg">
               <Instagram className="w-5 h-5 text-white" />
             </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base sm:text-lg font-display font-bold tracking-tight">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <h2 className="text-base sm:text-lg font-display font-bold tracking-tight break-words">
                   {t('igPulseTitle')}
                 </h2>
                 {snapshot && (
@@ -404,57 +440,45 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
                   </span>
                 )}
               </div>
-              <p className="text-xs text-[#8FA5B2] mt-0.5 max-w-2xl">{t('igPulseDesc')}</p>
+              <p className="text-xs text-[#8FA5B2] mt-0.5 max-w-2xl break-words">{t('igPulseDesc')}</p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0 self-start md:self-center">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={pulseState.autoSyncDaily}
-              data-testid="ig-pulse-auto-sync-toggle"
-              onClick={() => onToggleAutoSyncDaily(!pulseState.autoSyncDaily)}
-              className={`min-h-[38px] px-3 py-1.5 rounded-xl border inline-flex items-center gap-2.5 text-xs font-medium cursor-pointer select-none transition-colors shrink-0 ${
-                pulseState.autoSyncDaily
-                  ? 'border-[#F28C28]/45 bg-[#12191E] text-[#F1F5F6]'
-                  : 'border-[#24353F] bg-[#070C10] text-[#8FA5B2] hover:border-[#2E4452]'
-              }`}
-            >
+            {isSyncing ? (
               <span
-                aria-hidden="true"
-                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
-                  pulseState.autoSyncDaily
-                    ? 'bg-[#F28C28]/25 border-[#F28C28]/60'
-                    : 'bg-[#121E26] border-[#283B47]'
-                }`}
+                data-testid="ig-pulse-syncing-indicator"
+                className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-zinc-300 px-2 py-1"
               >
-                <span
-                  className={`inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150 ${
-                    pulseState.autoSyncDaily
-                      ? 'translate-x-[18px] bg-[#F28C28] shadow-[0_0_8px_rgba(242,140,40,0.65)]'
-                      : 'translate-x-[2px] bg-[#6A818E]'
-                  }`}
-                />
+                <span className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] animate-pulse shrink-0" />
+                <span>Syncing live metrics...</span>
               </span>
-              <span className="whitespace-nowrap">{t('igPulseAutoSync')}</span>
-            </button>
+            ) : freshnessLabel ? (
+              <span
+                data-testid="ig-pulse-freshness-label"
+                className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-zinc-300 px-2 py-1"
+              >
+                {isJustSynced && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0" aria-hidden="true" />
+                )}
+                <span>{freshnessLabel}</span>
+              </span>
+            ) : null}
 
             <div ref={syncMenuRef} className="relative inline-flex items-stretch shrink-0">
               <button
                 type="submit"
                 data-testid="ig-pulse-sync-btn"
                 disabled={isSyncing}
-                className="min-h-[38px] pl-3.5 pr-3 py-1.5 rounded-l-xl bg-[#F28C28] hover:bg-[#FF9F40] text-[#070B0E] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55 whitespace-nowrap transition-colors"
+                className="min-h-[38px] pl-3.5 pr-3 py-1.5 rounded-l-xl bg-[#111419] hover:bg-[#181C24] border border-white/[0.08] text-[#E4E4E7] hover:text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55 whitespace-nowrap transition-colors"
               >
                 {isSyncing ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F59E0B]" />
                 ) : (
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw className="w-3.5 h-3.5 text-[#F59E0B]" />
                 )}
                 <span>{isSyncing ? t('igPulseSyncing') : t('igPulseSyncNow')}</span>
               </button>
-              <span className="w-px bg-[#070B0E]/20" aria-hidden="true" />
               <button
                 type="button"
                 data-testid="ig-pulse-sync-menu-btn"
@@ -462,7 +486,7 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
                 aria-expanded={syncMenuOpen}
                 aria-label="More sync options"
                 onClick={() => setSyncMenuOpen((prev) => !prev)}
-                className="min-h-[38px] px-2.5 py-1.5 rounded-r-xl bg-[#F28C28] hover:bg-[#FF9F40] text-[#070B0E] inline-flex items-center justify-center cursor-pointer transition-colors"
+                className="min-h-[38px] px-2.5 py-1.5 rounded-r-xl bg-[#111419] hover:bg-[#181C24] border border-white/[0.08] border-l-0 text-[#9CA3AF] hover:text-white inline-flex items-center justify-center cursor-pointer transition-colors"
               >
                 <MoreVertical className="w-4 h-4" />
               </button>
@@ -471,7 +495,7 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
                 <div
                   role="menu"
                   data-testid="ig-pulse-sync-dropdown"
-                  className={`absolute right-0 top-[calc(100%+6px)] ${LAYER_CLASS.DROPDOWN_POPOVER} min-w-[235px] rounded-xl border border-[#2A3F4B] bg-[#0B141A] shadow-2xl p-1.5`}
+                  className={`absolute right-0 top-[calc(100%+6px)] ${LAYER_CLASS.DROPDOWN_POPOVER} min-w-[235px] rounded-xl border border-white/[0.1] bg-[#0B0D10] shadow-2xl p-1.5`}
                 >
                   <button
                     type="button"
@@ -481,7 +505,7 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
                       setImportOpen((v) => !v);
                       setSyncMenuOpen(false);
                     }}
-                    className="w-full min-h-[38px] px-3 py-2 rounded-lg text-left text-xs font-semibold text-[#E8F1F5] hover:bg-[#13222B] hover:text-[#9CF2FA] inline-flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                    className="w-full min-h-[38px] px-3 py-2 rounded-lg text-left text-xs font-semibold text-[#E8F1F5] hover:bg-[#181C24] hover:text-[#9CF2FA] inline-flex items-center justify-between gap-2 cursor-pointer transition-colors"
                   >
                     <span className="inline-flex items-center gap-2">
                       <Camera className="w-3.5 h-3.5 text-[#2BB3C0] shrink-0" />
@@ -501,17 +525,20 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
                 title="Re-run fresh AI Pulse analysis (bypass cached briefing)"
                 aria-label="Re-run fresh Daily Pulse analysis"
                 onClick={() => {
-                  const cleaned = urlInput.trim();
-                  if (!cleaned) {
+                  const cleaned = (urlInput || resolvedSavedHandle).trim();
+                  if (!cleaned || isPlaceholderInstagramHandle(cleaned)) {
                     setEmptyHandleError('Enter an Instagram @handle or profile URL before syncing.');
                     handleInputRef.current?.focus();
                     return;
                   }
+                  const formatted = formatInstagramHandleDisplay(cleaned) || cleaned;
+                  hasUserEditedHandleRef.current = false;
+                  setUrlInput(formatted);
                   setEmptyHandleError(null);
-                  onChangeInstagramUrl(cleaned);
-                  void onSyncNow(cleaned, { forceRefresh: true });
+                  onChangeInstagramUrl(formatted);
+                  void onSyncNow(formatted, { forceRefresh: true });
                 }}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#24353F] hover:border-[#2BB3C0] bg-[#070C10] text-xs font-medium text-[#D7E2E7] hover:text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55 whitespace-nowrap shrink-0 transition-colors"
+                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-white/[0.08] hover:border-[#2BB3C0]/50 bg-[#0B0D10] hover:bg-[#181C24] text-xs font-medium text-[#D7E2E7] hover:text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55 whitespace-nowrap shrink-0 transition-colors"
               >
                 <RefreshCw className={`w-3.5 h-3.5 text-[#2BB3C0] ${isSyncing ? 'animate-spin' : ''}`} />
                 <span>Re-run fresh</span>
@@ -521,20 +548,20 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
         </div>
 
         {/* Dedicated Control Bar: Spacious Instagram Handle / URL Input + Segmented Timeline Filter */}
-        <div className="pt-3 border-t border-[#18252E] flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="pt-3 border-t border-white/[0.08] flex flex-col xl:flex-row xl:items-center justify-between gap-3 min-w-0">
           <div className="flex-1 min-w-0 xl:max-w-lg">
             <label htmlFor="ig-pulse-handle-input" className="sr-only">
               Shared Instagram page URL or handle
             </label>
             <div
-              className={`flex items-center gap-2.5 min-h-[42px] px-3.5 rounded-xl border bg-[#070C10] transition-colors ${
+              className={`flex items-center gap-2.5 min-h-[42px] px-3.5 rounded-xl border bg-[#0B0D10] transition-colors min-w-0 ${
                 emptyHandleError
                   ? 'border-[#EF4444] focus-within:border-[#EF4444]'
-                  : 'border-[#24353F] hover:border-[#2E4452] focus-within:border-[#F28C28]'
+                  : 'border-white/[0.08] hover:border-white/[0.16] focus-within:border-[#F59E0B]'
               }`}
             >
-              <AtSign className="w-4 h-4 text-[#F28C28] shrink-0" aria-hidden="true" />
-              <span className="h-4 w-px bg-[#1E2E37] shrink-0" aria-hidden="true" />
+              <AtSign className="w-4 h-4 text-[#F59E0B] shrink-0" aria-hidden="true" />
+              <span className="h-4 w-px bg-white/[0.08] shrink-0" aria-hidden="true" />
               <input
                 ref={handleInputRef}
                 id="ig-pulse-handle-input"
@@ -544,13 +571,14 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
                 data-testid="ig-pulse-url-input"
                 value={urlInput}
                 onChange={(e) => {
+                  hasUserEditedHandleRef.current = true;
                   setUrlInput(e.target.value);
                   if (emptyHandleError && e.target.value.trim()) {
                     setEmptyHandleError(null);
                   }
                 }}
                 placeholder="@yourhandle or https://www.instagram.com/yourhandle/"
-                className="w-full min-w-0 bg-transparent py-2 text-base sm:text-[13px] font-medium text-[#F1F5F6] placeholder:text-[#5F7785] focus:outline-none"
+                className="w-full min-w-0 bg-transparent py-2 text-base sm:text-sm font-medium text-[#F1F5F6] placeholder:text-[#5F7785] focus:outline-none"
               />
               {igReelsGridUrl && (
                 <a
@@ -722,17 +750,46 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
       {error && (
         <div
           role="alert"
-          className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200"
+          className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-2"
         >
-          {error}
+          <span className="min-w-0 break-words flex-1">{error}</span>
+          {(urlInput.trim() || resolvedSavedHandle) && (
+            <button
+              type="button"
+              disabled={isSyncing}
+              onClick={() => void onSyncNow(urlInput.trim() || resolvedSavedHandle)}
+              className="shrink-0 min-h-[30px] px-2.5 py-1 rounded-lg border border-rose-400/40 bg-rose-500/15 hover:bg-rose-500/25 text-[11px] font-semibold text-rose-100 cursor-pointer disabled:opacity-50"
+            >
+              Retry sync
+            </button>
+          )}
         </div>
       )}
 
-      {/* Empty / First Sync State */}
-      {!snapshot && !isSyncing && (
-        <div className="rounded-xl border border-dashed border-[#24353F] bg-[#080E13] p-6 text-center space-y-2.5">
-          <p className="text-sm font-semibold text-[#E6EFF3]">{t('igPulseEmptyTitle')}</p>
-          <p className="text-xs text-[#8CA0AB] max-w-lg mx-auto">{t('igPulseEmptyDesc')}</p>
+      {/* Initial Syncing / Empty Handle States */}
+      {!snapshot && isSyncing && (
+        <div
+          data-testid="ig-pulse-initial-syncing-state"
+          className="rounded-xl border border-white/[0.08] bg-[#0B0D10] p-6 text-center space-y-2"
+        >
+          <div className="inline-flex items-center gap-2 text-sm font-medium text-[#F1F5F6]">
+            <Loader2 className="w-4 h-4 text-[#F59E0B] animate-spin shrink-0" />
+            <span>
+              Syncing live Instagram metrics{resolvedSavedHandle ? ` for ${resolvedSavedHandle}` : ''}...
+            </span>
+          </div>
+          <p className="text-xs text-[#8FA5B2] max-w-md mx-auto">
+            Pulling followers, engagement, and recent Reels without blocking your workspace.
+          </p>
+        </div>
+      )}
+
+      {!snapshot && !isSyncing && !resolvedSavedHandle && (
+        <div className="rounded-xl border border-dashed border-white/[0.1] bg-[#0B0D10] p-6 text-center space-y-2">
+          <p className="text-sm font-semibold text-[#E6EFF3]">No Instagram handle connected yet</p>
+          <p className="text-xs text-[#8CA0AB] max-w-lg mx-auto">
+            Enter your Instagram @handle above and click Sync Now to pull live followers, likes, and Reel metrics.
+          </p>
         </div>
       )}
 
@@ -1038,11 +1095,13 @@ export const DailyInstagramPulsePanel: React.FC<DailyInstagramPulsePanelProps> =
                               }
                               className="inline-flex items-center gap-0.5 text-white font-semibold hover:text-[#F28C28] transition-colors cursor-pointer"
                               title={
-                                post.viewSource === 'brightdata_api' || post.viewSource === 'apify_residential_proxy'
-                                  ? `${post.viewCount.toLocaleString()} — Enriched via Bright Data Instagram Scraper${post.views_updated_at || post.viewsFetchedAt ? ` · updated ${new Date((post.views_updated_at || post.viewsFetchedAt)!).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`
-                                  : post.viewSource === 'user_verified'
-                                    ? `${post.viewCount.toLocaleString()} — ${t('igPulseUserVerifiedTip')}`
-                                    : `${post.viewCount.toLocaleString()} — ${t('igPulseIgPlayVerifiedTip')}`
+                                post.viewSource === 'scrapecreators_api'
+                                  ? `${post.viewCount.toLocaleString()} — Live IG Reels metrics via ScrapeCreators${post.views_updated_at || post.viewsFetchedAt ? ` · updated ${new Date((post.views_updated_at || post.viewsFetchedAt)!).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`
+                                  : post.viewSource === 'brightdata_api' || post.viewSource === 'apify_residential_proxy'
+                                    ? `${post.viewCount.toLocaleString()} — Enriched via Bright Data Instagram Scraper${post.views_updated_at || post.viewsFetchedAt ? ` · updated ${new Date((post.views_updated_at || post.viewsFetchedAt)!).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`
+                                    : post.viewSource === 'user_verified'
+                                      ? `${post.viewCount.toLocaleString()} — ${t('igPulseUserVerifiedTip')}`
+                                      : `${post.viewCount.toLocaleString()} — ${t('igPulseIgPlayVerifiedTip')}`
                               }
                             >
                               <Eye className="w-3 h-3 text-[#F28C28]" />

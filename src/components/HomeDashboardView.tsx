@@ -1002,7 +1002,6 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       {showExpandedIgPulse &&
         igPulseState &&
         onChangeIgPulseUrl &&
-        onToggleIgPulseAutoSync &&
         onSyncIgPulseNow &&
         onScheduleIgPulseReminder &&
         onScheduleAllIgPulseReminders &&
@@ -1013,6 +1012,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             pulseState={igPulseState}
             isSyncing={isSyncingIgPulse}
             error={igPulseError}
+            connectedIgHandle={myNormalizedInstagramHandle ? `@${myNormalizedInstagramHandle}` : null}
             onChangeInstagramUrl={onChangeIgPulseUrl}
             onToggleAutoSyncDaily={onToggleIgPulseAutoSync}
             onChangeTimelineWindow={onChangeIgPulseTimelineWindow}
@@ -1120,6 +1120,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           onDissectIntoScript={onDissectReelIntoScript}
           onSendToVideoAnalyzer={onSendReelToVideoAnalyzer}
           onSendToBoardAgent={onSendReelToBoardAgent}
+          minimizeSourceId="home"
         />
       )}
 

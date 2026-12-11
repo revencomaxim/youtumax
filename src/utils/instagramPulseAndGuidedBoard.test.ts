@@ -8,14 +8,20 @@ import {
   computePulseWindowMetrics,
   createDefaultInstagramPulseState,
   filterPulsePostsByTimeline,
+  formatInstagramHandleDisplay,
+  formatPulseUpdatedLabel,
   formatPulseWindowDateRange,
   isBrokenLegacyFakeInstagramItem,
+  isPlaceholderInstagramHandle,
+  loadInstagramPulseState,
   matchImportedViewEntriesToPosts,
   mergeCachedEnrichedMetrics,
   mergeDailyPulseResult,
+  normalizeInstagramHandle,
   normalizePulseTimelineWindow,
   parseImportedViewsPayload,
   parseVerifiedViewsInput,
+  resolveSavedInstagramHandleFromProfile,
   shouldRunDailyInstagramPulse,
   type InstagramDailySnapshot,
   type InstagramPulseAnalysis,
@@ -854,4 +860,137 @@ test('mergeDailyPulseResult heals poisoned Dec 6 dates, recomputes isPastWeek, s
   assert.equal(formatPulseWindowDateRange(healedPosts), 'Nov 24 – Dec 6, 2026');
   assert.equal(formatPulseWindowDateRange(sevenDayDec7), 'Dec 2 – Dec 6, 2026');
 });
+
+test('My Channel Pulse handle normalization, Creator DNA auto-population, freshness labels, and scrapecreators_api persistence', () => {
+  assert.equal(normalizeInstagramHandle('@Revenco.Films'), 'revenco.films');
+  assert.equal(normalizeInstagramHandle('revenco.films'), 'revenco.films');
+  assert.equal(normalizeInstagramHandle('https://www.instagram.com/revenco.films/?hl=en'), 'revenco.films');
+  assert.equal(normalizeInstagramHandle('https://www.instagram.com/reel/ABC123/'), '');
+  assert.equal(formatInstagramHandleDisplay('revenco.films'), '@revenco.films');
+  assert.equal(isPlaceholderInstagramHandle('@yourhandle'), true);
+  assert.equal(isPlaceholderInstagramHandle('@revenco.films'), false);
+
+  // Resolves saved handle across Creator DNA fields and ignores placeholders
+  assert.equal(
+    resolveSavedInstagramHandleFromProfile({
+      creatorProfile: { instagramHandle: '@revenco.films' },
+    }),
+    '@revenco.films'
+  );
+  assert.equal(
+    resolveSavedInstagramHandleFromProfile({
+      creatorProfile: {
+        instagramHandle: '@yourhandle',
+        instagramUrl: 'https://instagram.com/studio.revenco/',
+      },
+    }),
+    '@studio.revenco'
+  );
+  assert.equal(
+    resolveSavedInstagramHandleFromProfile({
+      creatorProfile: {
+        analyzedLinks: [{ kind: 'instagram', url: 'https://www.instagram.com/creator.dna/' }],
+      },
+    }),
+    '@creator.dna'
+  );
+  assert.equal(
+    resolveSavedInstagramHandleFromProfile({
+      creatorProfile: null,
+      aiBoardBrands: [],
+    }),
+    ''
+  );
+
+  // Relative freshness labels
+  const baseNow = Date.UTC(2026, 11, 11, 12, 0, 0);
+  assert.equal(formatPulseUpdatedLabel(new Date(baseNow - 20_000).toISOString(), baseNow), 'Updated just now');
+  assert.equal(formatPulseUpdatedLabel(new Date(baseNow - 5 * 60_000).toISOString(), baseNow), 'Updated 5m ago');
+  assert.equal(formatPulseUpdatedLabel(new Date(baseNow - 2 * 3_600_000).toISOString(), baseNow), 'Updated 2h ago');
+  assert.equal(formatPulseUpdatedLabel(new Date(baseNow - 86_400_000).toISOString(), baseNow), 'Updated 1d ago');
+  assert.equal(formatPulseUpdatedLabel(null, baseNow), '');
+  assert.equal(formatPulseUpdatedLabel('not-a-date', baseNow), '');
+
+  // loadInstagramPulseState preserves saved @revenco.films even before first snapshot
+  const storageMap = new Map<string, string>();
+  const origLocalStorage = (globalThis as Record<string, unknown>).localStorage;
+  (globalThis as Record<string, unknown>).localStorage = {
+    getItem: (k: string) => storageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storageMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      storageMap.delete(k);
+    },
+  };
+  try {
+    storageMap.set(
+      'cutline_ig_daily_pulse_v1',
+      JSON.stringify({
+        instagramUrlOrHandle: 'revenco.films',
+        latestSnapshot: null,
+      })
+    );
+    const loaded = loadInstagramPulseState();
+    assert.equal(loaded.instagramUrlOrHandle, '@revenco.films');
+  } finally {
+    if (origLocalStorage === undefined) {
+      delete (globalThis as Record<string, unknown>).localStorage;
+    } else {
+      (globalThis as Record<string, unknown>).localStorage = origLocalStorage;
+    }
+  }
+
+  // mergeDailyPulseResult retains scrapecreators_api viewSource and sets lastSyncedAt + @handle
+  const scSnap: InstagramDailySnapshot = {
+    dateKey: '2026-12-11',
+    syncedAt: '2026-12-11T12:00:00.000Z',
+    username: 'revenco.films',
+    fullName: 'Revenco Films',
+    profileUrl: 'https://www.instagram.com/revenco.films/',
+    profilePicUrl: '',
+    followersCount: 1240,
+    postsCount: 44,
+    totalViews: 15800,
+    totalLikes: 610,
+    totalComments: 35,
+    avgEngagementRate: 4.08,
+    followersDelta: 0,
+    totalViewsDelta: 0,
+    totalLikesDelta: 0,
+    recentPosts: [
+      {
+        shortcode: 'ScReEl123_',
+        url: 'https://www.instagram.com/reel/ScReEl123_/',
+        isVideo: true,
+        title: 'Filmmaking Breakdown',
+        caption: 'Filmmaking Breakdown',
+        viewCount: 15800,
+        viewSource: 'scrapecreators_api',
+        likeCount: 610,
+        commentCount: 35,
+        viewDelta: 0,
+        likeDelta: 0,
+        commentDelta: 0,
+        durationLabel: '0:26',
+        takenAt: 1765450000,
+        publishedLabel: 'Dec 11, 2026',
+        isPastWeek: true,
+        thumbnailUrl: '',
+        videoUrl: '',
+      },
+    ],
+  };
+  const scMerged = mergeDailyPulseResult(createDefaultInstagramPulseState(), scSnap, {
+    executiveSummary: 'Strong growth.',
+    weeklyPatterns: [],
+    reminders: [],
+    boardSuggestions: [],
+  });
+  assert.equal(scMerged.instagramUrlOrHandle, '@revenco.films');
+  assert.equal(scMerged.lastSyncedAt, '2026-12-11T12:00:00.000Z');
+  assert.equal(scMerged.latestSnapshot?.totalViews, 15800);
+  assert.equal(scMerged.latestSnapshot?.recentPosts[0]?.viewSource, 'scrapecreators_api');
+});
+
 

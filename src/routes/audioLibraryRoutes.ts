@@ -17,6 +17,7 @@ import {
 import {
   sanitizeAudioDownloadFilename,
   sanitizeAudioId,
+  type CreatorDnaAudioContext,
 } from '../utils/audioLibraryUtils.ts';
 import { safeFetchPublicUrl } from '../utils/ssrfGuard.ts';
 
@@ -53,6 +54,54 @@ function parseOptionalInt(
   if (opts?.min !== undefined && rounded < opts.min) return opts.min;
   if (opts?.max !== undefined && rounded > opts.max) return opts.max;
   return rounded;
+}
+
+function sanitizePlainQueryText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\x00-\x1F\x7F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function parseCsvQueryList(raw: unknown, maxTotalLen: number, maxItems: number): string[] {
+  const cleaned = sanitizePlainQueryText(raw, maxTotalLen);
+  if (!cleaned) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of cleaned.split(',')) {
+    const item = part.trim().slice(0, 48);
+    if (!item) continue;
+    const key = item.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function parseDnaContextFromQuery(
+  query: Record<string, unknown>
+): CreatorDnaAudioContext | undefined {
+  const niche = sanitizePlainQueryText(query.dna_niche, 100);
+  const tone = sanitizePlainQueryText(query.dna_tone, 180);
+  const keywords = parseCsvQueryList(query.dna_keywords, 240, 16);
+  const pillars = parseCsvQueryList(query.dna_pillars, 200, 12);
+  const subNiches = parseCsvQueryList(query.dna_sub_niches, 200, 10);
+
+  if (!niche && !tone && keywords.length === 0 && pillars.length === 0 && subNiches.length === 0) {
+    return undefined;
+  }
+
+  return {
+    ...(niche ? { niche } : {}),
+    ...(subNiches.length > 0 ? { subNiches } : {}),
+    ...(tone ? { tone } : {}),
+    ...(pillars.length > 0 ? { pillars } : {}),
+    ...(keywords.length > 0 ? { keywords } : {}),
+  };
 }
 
 function isAllowedAudioMediaHost(hostname: string): boolean {
@@ -283,8 +332,9 @@ export function createAudioLibraryRouter() {
   const router = express.Router();
 
   /**
-   * GET /api/audio/library?q=&sort=trending|most_used|newest|saved&limit=30&offset=0
-   * Zero-credit read of `public.global_audio_tracks` annotated with `is_saved`.
+   * GET /api/audio/library?q=&sort=for_your_dna|trending|most_used|newest|saved&limit=30&offset=0
+   * Optional DNA params: dna_niche, dna_sub_niches, dna_tone, dna_pillars, dna_keywords
+   * Zero-credit read of `public.global_audio_tracks` annotated with `is_saved`, `trend_score`, and DNA match metadata.
    */
   router.get(
     '/api/audio/library',
@@ -296,8 +346,9 @@ export function createAudioLibraryRouter() {
         const sort = typeof req.query.sort === 'string' ? req.query.sort : 'trending';
         const limit = parseOptionalInt(req.query.limit, { min: 1, max: 100 }) ?? 30;
         const offset = parseOptionalInt(req.query.offset, { min: 0, max: 10_000 }) ?? 0;
+        const dnaContext = parseDnaContextFromQuery(req.query as Record<string, unknown>);
 
-        const result = await queryAudioLibrary({ userId, q, sort, limit, offset });
+        const result = await queryAudioLibrary({ userId, q, sort, limit, offset, dnaContext });
         return res.json(result);
       } catch (err) {
         const { status, error, code } = classifyAudioRouteError(err);

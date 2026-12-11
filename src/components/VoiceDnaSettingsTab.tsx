@@ -36,13 +36,12 @@ import {
   type CreatorMemoryStore,
 } from '../utils/creatorMemoryUtils';
 import {
-  PERMANENT_ANTI_SLOP_BAN_LIST,
   VOICE_DNA_BONUS_PROMPTS,
   VOICE_DNA_MAX_WPM,
   VOICE_DNA_MIN_WPM,
   VOICE_DNA_STEP1_PROMPTS,
+  applyVoiceDnaWordsPatch,
   clampVoiceDnaWpm,
-  mergePermanentBanList,
   type VoiceDnaPreviewResult,
   type VoiceDnaProfile,
 } from '../utils/voiceDnaUtils';
@@ -104,8 +103,6 @@ function blobToBase64(blob: Blob): Promise<string> {
     reader.readAsDataURL(blob);
   });
 }
-
-const PERMANENT_BAN_SET = new Set(PERMANENT_ANTI_SLOP_BAN_LIST.map((w) => w.toLowerCase()));
 
 export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
   voiceDna,
@@ -572,9 +569,11 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
           ? clampVoiceDnaWpm(patch.measuredWpm)
           : voiceDna.measuredWpm,
       wordsToAvoid:
-        patch.wordsToAvoid !== undefined
-          ? mergePermanentBanList(patch.wordsToAvoid)
-          : voiceDna.wordsToAvoid,
+        patch.wordsToAvoid !== undefined ? patch.wordsToAvoid : voiceDna.wordsToAvoid,
+      bannedWordsCustomized:
+        patch.bannedWordsCustomized !== undefined
+          ? patch.bannedWordsCustomized
+          : voiceDna.bannedWordsCustomized,
       updatedAt: new Date().toISOString(),
     };
     onUpdateVoiceDna(next);
@@ -596,8 +595,23 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
     if (!voiceDna) return;
     const val = newBannedInput.trim();
     if (!val) return;
-    updateProfileField({ wordsToAvoid: [...voiceDna.wordsToAvoid, val] });
+    onUpdateVoiceDna(applyVoiceDnaWordsPatch(voiceDna, [...voiceDna.wordsToAvoid, val]));
     setNewBannedInput('');
+  };
+
+  const handleRemoveBannedWord = (idxToRemove: number) => {
+    if (!voiceDna) return;
+    onUpdateVoiceDna(
+      applyVoiceDnaWordsPatch(
+        voiceDna,
+        voiceDna.wordsToAvoid.filter((_, i) => i !== idxToRemove)
+      )
+    );
+  };
+
+  const handleResetDefaultBannedWords = () => {
+    if (!voiceDna) return;
+    onUpdateVoiceDna(applyVoiceDnaWordsPatch(voiceDna, [], { resetToDefaults: true }));
   };
 
   const handleAddRule = () => {
@@ -635,27 +649,27 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
   };
 
   return (
-    <div className="space-y-4" data-testid="voice-dna-settings-panel">
+    <div className="space-y-4 min-w-0" data-testid="voice-dna-settings-panel">
       {/* Top Status Banner when profile exists */}
       {voiceDna && (
-        <div className="bg-[#090F13] border border-[#1E313B] rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2">
-              <Volume2 className="w-4 h-4 text-[#F28C28]" aria-hidden="true" />
-              <span className="text-sm font-semibold text-[#F1F5F6]">
+        <div className="bg-[#090F13] border border-[#1E313B] rounded-lg p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+          <div className="space-y-0.5 min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <Volume2 className="w-4 h-4 text-[#F28C28] shrink-0" aria-hidden="true" />
+              <span className="text-sm font-semibold text-[#F1F5F6] break-words">
                 Voice DNA {voiceDna.enabled ? 'Active Globally' : 'Paused'}
               </span>
-              <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-[#111B21] border border-[#24353F] text-[#2BB3C0]">
+              <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-[#111B21] border border-[#24353F] text-[#2BB3C0] shrink-0">
                 {voiceDna.measuredWpm} WPM
               </span>
             </div>
-            <p className="text-xs text-[#8CA0AB]">
+            <p className="text-xs text-[#8CA0AB] break-words">
               Applied automatically to YouTuMax AI Agent, Instagram Stories, Scripts, Hooks, Brainstorms, and Carousels.
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
-            <label className="inline-flex items-center gap-2 text-xs text-[#C6D4DB] cursor-pointer select-none">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <label className="inline-flex items-center gap-2 text-xs text-[#C6D4DB] cursor-pointer select-none whitespace-nowrap">
               <span>Apply Voice DNA globally</span>
               <button
                 type="button"
@@ -664,7 +678,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                 aria-label="Apply Voice DNA globally"
                 data-testid="voice-dna-global-toggle"
                 onClick={() => updateProfileField({ enabled: !voiceDna.enabled })}
-                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors cursor-pointer ${
+                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors cursor-pointer shrink-0 ${
                   voiceDna.enabled ? 'bg-[#F28C28]' : 'bg-[#24353F]'
                 }`}
               >
@@ -679,7 +693,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
               type="button"
               data-testid="voice-dna-rerecord-btn"
               onClick={() => setIsRecordingFlowOpen((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#C6D4DB] hover:text-[#F1F5F6] bg-[#111B21] border border-[#24353F] hover:border-[#F28C28] rounded-md cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#C6D4DB] hover:text-[#F1F5F6] bg-[#111B21] border border-[#24353F] hover:border-[#F28C28] rounded-md cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
               {isRecordingFlowOpen ? 'Back to Profile' : 'Re-record Test'}
@@ -722,10 +736,10 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
           )}
 
           {/* STEP 1: Required 30–60s Everyday Prompt */}
-          <section className="bg-[#090F13] border border-[#1E313B] rounded-lg p-4 space-y-3.5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
+          <section className="bg-[#090F13] border border-[#1E313B] rounded-lg p-3.5 sm:p-4 space-y-3.5 min-w-0">
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded bg-[#F28C28]/15 text-[#F28C28] border border-[#F28C28]/35">
                     Step 1 · Required · 30–60s
                   </span>
@@ -737,7 +751,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                 </div>
                 <p
                   data-testid="voice-dna-step1-prompt"
-                  className="text-base font-semibold text-[#F1F5F6] mt-2"
+                  className="text-base font-semibold text-[#F1F5F6] mt-2 break-words"
                 >
                   &ldquo;{currentStep1Prompt}&rdquo;
                 </p>
@@ -747,7 +761,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                 data-testid="voice-dna-shuffle-prompt-btn"
                 disabled={activeSlot !== null}
                 onClick={handleShufflePrompt}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#C6D4DB] hover:text-[#F1F5F6] bg-[#111B21] border border-[#24353F] hover:border-[#2BB3C0] rounded-md cursor-pointer disabled:opacity-50 shrink-0"
+                className="inline-flex items-center gap-1.5 self-start px-2.5 py-1.5 text-xs font-medium text-[#C6D4DB] hover:text-[#F1F5F6] bg-[#111B21] border border-[#24353F] hover:border-[#2BB3C0] rounded-md cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
               >
                 <Shuffle className="w-3.5 h-3.5" aria-hidden="true" />
                 Shuffle prompt
@@ -985,7 +999,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                     value={fallbackTranscript}
                     onChange={(e) => setFallbackTranscript(e.target.value)}
                     placeholder="Type or dictate 3–5 unedited sentences exactly how you naturally talk to a friend (e.g., answering what you did today—we ignore the topic and study only your phrasing and rhythm)..."
-                    className="w-full px-3 py-2 text-xs bg-[#0D1418] border border-[#24353F] focus:border-[#F28C28] rounded-md text-[#F1F5F6] placeholder-[#526873] outline-none resize-y"
+                    className="w-full min-w-0 px-3 py-2 text-base sm:text-sm bg-[#0D1418] border border-[#24353F] focus:border-[#F28C28] rounded-md text-[#F1F5F6] placeholder-[#526873] outline-none resize-y"
                   />
                 </div>
               </div>
@@ -993,15 +1007,15 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
           </section>
 
           {analyzeError && (
-            <div className="flex items-start gap-2 px-3.5 py-2.5 rounded-lg bg-[#2A1414] border border-[#6E2A2A] text-xs text-[#FCA5A5]">
+            <div className="flex items-start gap-2 px-3.5 py-2.5 rounded-lg bg-[#2A1414] border border-[#6E2A2A] text-xs text-[#FCA5A5] break-words">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{analyzeError}</span>
+              <span className="min-w-0">{analyzeError}</span>
             </div>
           )}
 
           {/* Analyze CTA */}
-          <div className="flex items-center justify-between gap-3 pt-1">
-            <span className="text-[11px] text-[#7D939E]">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            <span className="text-[11px] text-[#7D939E] break-words min-w-0">
               {recordedList.length > 0
                 ? `${recordedList.length} audio clip${recordedList.length > 1 ? 's' : ''} ready for multimodal voice analysis`
                 : fallbackTranscript.trim().length >= 25
@@ -1013,7 +1027,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
               data-testid="voice-dna-analyze-btn"
               disabled={!canAnalyze || isAnalyzing || activeSlot !== null}
               onClick={() => void handleAnalyzeVoiceDna()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-2 self-start sm:self-auto px-4 py-2 text-xs font-semibold text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md transition-colors cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
             >
               {isAnalyzing ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -1030,11 +1044,11 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
           EDITABLE VOICE DNA PROFILE + INSTANT "VOICE MIRROR" PREVIEW
       ===================================================================== */}
       {voiceDna && !isRecordingFlowOpen && (
-        <div className="space-y-4" data-testid="voice-dna-profile-card">
+        <div className="space-y-4 min-w-0" data-testid="voice-dna-profile-card">
           {/* Measured WPM + Pacing + Tone */}
-          <section className="bg-[#090F13] border border-[#1A2830] rounded-lg p-4 space-y-3.5">
+          <section className="bg-[#090F13] border border-[#1A2830] rounded-lg p-3.5 sm:p-4 space-y-3.5 min-w-0">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="bg-[#0D1418] border border-[#1E313B] rounded-md p-3">
+              <div className="bg-[#0D1418] border border-[#1E313B] rounded-md p-3 min-w-0">
                 <label
                   htmlFor="voice-dna-wpm-input"
                   className="block text-[10px] font-mono uppercase tracking-wider text-[#8CA0AB]"
@@ -1050,7 +1064,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                     max={VOICE_DNA_MAX_WPM}
                     value={voiceDna.measuredWpm}
                     onChange={(e) => updateProfileField({ measuredWpm: Number(e.target.value) })}
-                    className="w-20 px-2 py-1 text-sm font-mono font-bold text-[#F28C28] bg-[#090F13] border border-[#24353F] rounded outline-none"
+                    className="w-24 px-2.5 py-1 text-base sm:text-sm font-mono font-bold text-[#F28C28] bg-[#090F13] border border-[#24353F] rounded outline-none"
                   />
                   <span className="text-[11px] font-mono text-[#7D939E]">
                     ({(voiceDna.measuredWpm / 60).toFixed(2)} w/s)
@@ -1058,7 +1072,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                 </div>
               </div>
 
-              <div className="sm:col-span-2 bg-[#0D1418] border border-[#1E313B] rounded-md p-3">
+              <div className="sm:col-span-2 bg-[#0D1418] border border-[#1E313B] rounded-md p-3 min-w-0">
                 <label
                   htmlFor="voice-dna-tone-input"
                   className="block text-[10px] font-mono uppercase tracking-wider text-[#8CA0AB]"
@@ -1070,12 +1084,12 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                   type="text"
                   value={voiceDna.toneAndEnergy}
                   onChange={(e) => updateProfileField({ toneAndEnergy: e.target.value })}
-                  className="w-full mt-1.5 px-2.5 py-1 text-xs text-[#F1F5F6] bg-[#090F13] border border-[#24353F] focus:border-[#2BB3C0] rounded outline-none"
+                  className="w-full min-w-0 mt-1.5 px-2.5 py-1.5 text-base sm:text-sm text-[#F1F5F6] bg-[#090F13] border border-[#24353F] focus:border-[#2BB3C0] rounded outline-none"
                 />
               </div>
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label
                 htmlFor="voice-dna-rhythm-textarea"
                 className="block text-[10px] font-mono uppercase tracking-wider text-[#8CA0AB] mb-1"
@@ -1087,34 +1101,40 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                 rows={2}
                 value={voiceDna.pacingAndRhythm}
                 onChange={(e) => updateProfileField({ pacingAndRhythm: e.target.value })}
-                className="w-full px-3 py-2 text-xs text-[#E2EBEF] bg-[#0D1418] border border-[#24353F] focus:border-[#2BB3C0] rounded-md outline-none resize-none"
+                className="w-full min-w-0 px-3 py-2 text-base sm:text-sm text-[#E2EBEF] bg-[#0D1418] border border-[#24353F] focus:border-[#2BB3C0] rounded-md outline-none resize-none"
               />
             </div>
           </section>
 
           {/* Words You Use & Words We Ban */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 min-w-0">
             {/* Words You Use */}
-            <section className="bg-[#090F13] border border-[#1A2830] rounded-lg p-4 space-y-2.5">
-              <h3 className="text-xs font-semibold text-[#F1F5F6]">Words &amp; Connectors You Use</h3>
+            <section
+              data-testid="voice-dna-phrases-card"
+              className="bg-[#090F13] border border-[#1A2830] rounded-lg p-3.5 sm:p-4 space-y-2.5 min-w-0"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-[#F1F5F6]">Words &amp; Connectors You Use</h3>
+              </div>
               <div className="flex flex-wrap gap-1.5">
                 {voiceDna.signaturePhrases.map((phrase, idx) => (
                   <span
                     key={`${phrase}-${idx}`}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded bg-[#11242B] border border-[#2BB3C0]/35 text-[#8DE0E8]"
+                    data-testid="voice-dna-phrase-chip"
+                    className="inline-flex items-center gap-1.5 max-w-full rounded-full bg-[#0B0D10] border border-white/[0.08] pl-3 pr-1.5 py-1 text-xs text-zinc-200"
                   >
-                    <span>{phrase}</span>
+                    <span className="min-w-0 break-words">{phrase}</span>
                     <button
                       type="button"
-                      aria-label={`Remove phrase ${phrase}`}
+                      aria-label={`Remove ${phrase}`}
                       onClick={() =>
                         updateProfileField({
                           signaturePhrases: voiceDna.signaturePhrases.filter((_, i) => i !== idx),
                         })
                       }
-                      className="text-[#8CA0AB] hover:text-white cursor-pointer"
+                      className="inline-flex items-center justify-center min-w-[24px] min-h-[24px] rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
                     >
-                      <X className="w-3 h-3" aria-hidden="true" />
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                   </span>
                 ))}
@@ -1122,7 +1142,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                   <span className="text-[11px] text-[#6D828D]">None added yet.</span>
                 )}
               </div>
-              <div className="flex items-center gap-1.5 pt-1">
+              <div className="flex items-center gap-1.5 pt-1 min-w-0">
                 <input
                   type="text"
                   value={newPhraseInput}
@@ -1135,53 +1155,60 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                   }}
                   placeholder="Add natural connector..."
                   aria-label="Add natural word or connector"
-                  className="flex-1 px-2.5 py-1.5 text-xs bg-[#0D1418] border border-[#24353F] rounded text-[#F1F5F6] placeholder-[#526873] outline-none"
+                  className="flex-1 min-w-0 px-3 py-1.5 text-base sm:text-sm bg-[#0D1418] border border-[#24353F] rounded text-[#F1F5F6] placeholder-[#526873] outline-none"
                 />
                 <button
                   type="button"
                   onClick={handleAddPhrase}
                   aria-label="Add phrase"
-                  className="px-2.5 py-1.5 text-xs font-medium text-[#F1F5F6] bg-[#111B21] border border-[#24353F] hover:border-[#2BB3C0] rounded cursor-pointer"
+                  className="inline-flex items-center justify-center min-w-[38px] min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-[#F1F5F6] bg-[#111B21] border border-[#24353F] hover:border-[#2BB3C0] rounded cursor-pointer shrink-0"
                 >
-                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Plus className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
             </section>
 
             {/* Words We Ban */}
-            <section className="bg-[#090F13] border border-[#1A2830] rounded-lg p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
+            <section
+              data-testid="voice-dna-banned-words-card"
+              className="bg-[#090F13] border border-[#1A2830] rounded-lg p-3.5 sm:p-4 space-y-2.5 min-w-0"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-[#F1F5F6]">Words We Ban</h3>
-                <span className="text-[10px] font-mono text-[#7D939E]">Anti-AI-slop locked</span>
+                <button
+                  type="button"
+                  data-testid="voice-dna-reset-banned-btn"
+                  onClick={handleResetDefaultBannedWords}
+                  className="text-xs text-zinc-400 hover:text-[#F59E0B] underline-offset-4 hover:underline cursor-pointer shrink-0"
+                >
+                  Reset defaults
+                </button>
               </div>
-              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
-                {voiceDna.wordsToAvoid.map((word, idx) => {
-                  const isPermanent = PERMANENT_BAN_SET.has(word.toLowerCase());
-                  return (
-                    <span
-                      key={`${word}-${idx}`}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded bg-[#221316] border border-[#6E2A2A]/60 text-[#FCA5A5]"
+              <div className="flex flex-wrap gap-1.5" data-testid="voice-dna-banned-list">
+                {voiceDna.wordsToAvoid.map((word, idx) => (
+                  <span
+                    key={`${word}-${idx}`}
+                    data-testid="voice-dna-banned-chip"
+                    className="inline-flex items-center gap-1.5 max-w-full rounded-full bg-[#0B0D10] border border-white/[0.08] pl-3 pr-1.5 py-1 text-xs text-zinc-200"
+                  >
+                    <span className="min-w-0 break-words">{word}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${word}`}
+                      onClick={() => handleRemoveBannedWord(idx)}
+                      className="inline-flex items-center justify-center min-w-[24px] min-h-[24px] rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
                     >
-                      <span>{word}</span>
-                      {!isPermanent && (
-                        <button
-                          type="button"
-                          aria-label={`Remove banned word ${word}`}
-                          onClick={() =>
-                            updateProfileField({
-                              wordsToAvoid: voiceDna.wordsToAvoid.filter((_, i) => i !== idx),
-                            })
-                          }
-                          className="text-[#FCA5A5]/70 hover:text-white cursor-pointer"
-                        >
-                          <X className="w-3 h-3" aria-hidden="true" />
-                        </button>
-                      )}
-                    </span>
-                  );
-                })}
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+                {voiceDna.wordsToAvoid.length === 0 && (
+                  <span className="text-[11px] text-[#6D828D]">
+                    No banned words active. Add one below or click Reset defaults.
+                  </span>
+                )}
               </div>
-              <div className="flex items-center gap-1.5 pt-1">
+              <div className="flex items-center gap-1.5 pt-1 min-w-0">
                 <input
                   type="text"
                   value={newBannedInput}
@@ -1194,30 +1221,34 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                   }}
                   placeholder="Ban a word or cliché..."
                   aria-label="Add banned word"
-                  className="flex-1 px-2.5 py-1.5 text-xs bg-[#0D1418] border border-[#24353F] rounded text-[#F1F5F6] placeholder-[#526873] outline-none"
+                  className="flex-1 min-w-0 px-3 py-1.5 text-base sm:text-sm bg-[#0D1418] border border-[#24353F] rounded text-[#F1F5F6] placeholder-[#526873] outline-none"
                 />
                 <button
                   type="button"
                   onClick={handleAddBannedWord}
                   aria-label="Add banned word button"
-                  className="px-2.5 py-1.5 text-xs font-medium text-[#F1F5F6] bg-[#111B21] border border-[#24353F] hover:border-[#F28C28] rounded cursor-pointer"
+                  className="inline-flex items-center justify-center min-w-[38px] min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-[#F1F5F6] bg-[#111B21] border border-[#24353F] hover:border-[#F28C28] rounded cursor-pointer shrink-0"
                 >
-                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Plus className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
             </section>
           </div>
 
           {/* Writing Rules (Editable + Add Custom Rule) */}
-          <section className="bg-[#090F13] border border-[#1A2830] rounded-lg p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-[#F1F5F6]">Your Writing &amp; Speaking Rules</h3>
-              <span className="text-[11px] text-[#7D939E]">Edit, delete, or add rules anytime</span>
+          <section className="bg-[#090F13] border border-[#1A2830] rounded-lg p-3.5 sm:p-4 space-y-3 min-w-0">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+              <h3 className="text-xs font-semibold text-[#F1F5F6] break-words">
+                Your Writing &amp; Speaking Rules
+              </h3>
+              <span className="text-[11px] text-[#7D939E] break-words">
+                Edit, delete, or add rules anytime
+              </span>
             </div>
 
-            <ul className="space-y-2" data-testid="voice-dna-rules-list">
+            <ul className="space-y-2 min-w-0" data-testid="voice-dna-rules-list">
               {voiceDna.summaryRules.map((rule, idx) => (
-                <li key={idx} className="flex items-center gap-2">
+                <li key={idx} className="flex items-center gap-2 min-w-0">
                   <input
                     type="text"
                     aria-label={`Writing rule ${idx + 1}`}
@@ -1227,7 +1258,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                       nextRules[idx] = e.target.value;
                       updateProfileField({ summaryRules: nextRules });
                     }}
-                    className="flex-1 px-2.5 py-1.5 text-xs text-[#E2EBEF] bg-[#0D1418] border border-[#1E313B] focus:border-[#F28C28] rounded outline-none"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-base sm:text-sm text-[#E2EBEF] bg-[#0D1418] border border-[#1E313B] focus:border-[#F28C28] rounded outline-none"
                   />
                   <button
                     type="button"
@@ -1237,7 +1268,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                         summaryRules: voiceDna.summaryRules.filter((_, i) => i !== idx),
                       })
                     }
-                    className="p-1.5 text-[#7D939E] hover:text-[#FCA5A5] rounded cursor-pointer"
+                    className="inline-flex items-center justify-center min-w-[32px] min-h-[32px] p-1.5 text-[#7D939E] hover:text-[#FCA5A5] rounded cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
@@ -1245,7 +1276,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
               ))}
             </ul>
 
-            <div className="flex items-center gap-2 pt-1">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1 min-w-0">
               <input
                 type="text"
                 data-testid="voice-dna-add-rule-input"
@@ -1259,13 +1290,13 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                 }}
                 placeholder='Add custom rule (e.g. "Never use emojis" or "Keep it blunt and dry")...'
                 aria-label="Add custom writing rule"
-                className="flex-1 px-3 py-1.5 text-xs bg-[#0D1418] border border-[#24353F] focus:border-[#F28C28] rounded-md text-[#F1F5F6] placeholder-[#526873] outline-none"
+                className="flex-1 min-w-0 px-3 py-1.5 text-base sm:text-sm bg-[#0D1418] border border-[#24353F] focus:border-[#F28C28] rounded-md text-[#F1F5F6] placeholder-[#526873] outline-none"
               />
               <button
                 type="button"
                 data-testid="voice-dna-add-rule-btn"
                 onClick={handleAddRule}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md cursor-pointer"
+                className="inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 Add Rule
@@ -1330,7 +1361,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
               <input
                 type="text"
                 data-testid="voice-dna-preview-topic-input"
@@ -1338,14 +1369,14 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                 onChange={(e) => setPreviewTopic(e.target.value)}
                 placeholder="Optional topic (e.g., why I scrapped a video halfway through)..."
                 aria-label="Optional test topic for Voice Mirror"
-                className="flex-1 px-3 py-2 text-xs bg-[#0D1418] border border-[#24353F] focus:border-[#2BB3C0] rounded-md text-[#F1F5F6] placeholder-[#526873] outline-none"
+                className="flex-1 min-w-0 px-3 py-2 text-base sm:text-sm bg-[#0D1418] border border-[#24353F] focus:border-[#2BB3C0] rounded-md text-[#F1F5F6] placeholder-[#526873] outline-none"
               />
               <button
                 type="button"
                 data-testid="voice-dna-test-my-voice-btn"
                 disabled={isTestingVoice}
                 onClick={() => void handleRunVoicePreview()}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#070B0E] bg-[#2BB3C0] hover:bg-[#49C8D4] rounded-md transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#070B0E] bg-[#2BB3C0] hover:bg-[#49C8D4] rounded-md transition-colors cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
               >
                 {isTestingVoice ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -1420,23 +1451,23 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
       {/* Self-Cleaning Creator Brain Memory (Always Visible in Voice DNA Settings) */}
       <section
         data-testid="creator-memory-panel"
-        className="bg-[#090F13] border border-[#1E313B] rounded-lg p-4 space-y-4"
+        className="bg-[#090F13] border border-[#1E313B] rounded-lg p-3.5 sm:p-4 space-y-4 min-w-0"
       >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Brain className="w-4 h-4 text-[#2BB3C0]" aria-hidden="true" />
-              <h3 className="text-sm font-semibold text-[#F1F5F6]">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <Brain className="w-4 h-4 text-[#2BB3C0] shrink-0" aria-hidden="true" />
+              <h3 className="text-sm font-semibold text-[#F1F5F6] break-words">
                 Creator Memory (Self-Cleaning Creator Brain)
               </h3>
             </div>
-            <p className="text-xs text-[#8CA0AB] leading-relaxed max-w-2xl">
+            <p className="text-xs text-[#8CA0AB] leading-relaxed max-w-2xl break-words">
               Distilled rules injected into your static prompt prefix right after Voice DNA. Automatically deduplicates overlapping habits, replaces conflicting older rules when your style evolves, and stays strictly capped at {MAX_CREATOR_MEMORY_RULES} rules / {MAX_CREATOR_MEMORY_WORDS} words so implicit prefix caching stays hot.
             </p>
           </div>
           <div
             data-testid="creator-memory-cap-badge"
-            className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#0D161C] border border-[#24353F] text-[11px] font-mono text-[#7DE3ED] shrink-0"
+            className="inline-flex items-center self-start gap-2 px-2.5 py-1 rounded-md bg-[#0D161C] border border-[#24353F] text-[11px] font-mono text-[#7DE3ED] shrink-0"
           >
             <span>
               {activeMemoryRuleCount} / {MAX_CREATOR_MEMORY_RULES} rules
@@ -1451,15 +1482,15 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
         {/* Add Rule Form */}
         <form
           onSubmit={(e) => void handleAddCreatorMemoryRule(e)}
-          className="bg-[#0D1418] border border-[#1A2830] rounded-md p-3 space-y-2.5"
+          className="bg-[#0D1418] border border-[#1A2830] rounded-md p-3 space-y-2.5 min-w-0"
         >
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
             <select
               data-testid="creator-memory-category-select"
               aria-label="Creator Memory Rule Category"
               value={memoryCategoryInput}
               onChange={(e) => setMemoryCategoryInput(e.target.value as CreatorMemoryCategory)}
-              className="px-2.5 py-2 rounded-md bg-[#090F13] border border-[#24353F] text-xs font-medium text-[#F1F5F6] focus:outline-none focus:border-[#2BB3C0] shrink-0"
+              className="w-full sm:w-auto px-2.5 py-2 rounded-md bg-[#090F13] border border-[#24353F] text-base sm:text-sm font-medium text-[#F1F5F6] focus:outline-none focus:border-[#2BB3C0] shrink-0"
             >
               <option value="provenPatterns">Proven Pattern (What Works)</option>
               <option value="avoidList">Avoid List (Flops & Dislikes)</option>
@@ -1474,7 +1505,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                 setMemoryFeedback(null);
               }}
               placeholder="Add a rule (e.g., 'Never use emojis in captions' or 'Open with a 2-second visual contrast cut')..."
-              className="flex-1 px-3 py-2 text-xs bg-[#090F13] border border-[#24353F] focus:border-[#2BB3C0] rounded-md text-[#F1F5F6] placeholder-[#526873] outline-none"
+              className="flex-1 min-w-0 px-3 py-2 text-base sm:text-sm bg-[#090F13] border border-[#24353F] focus:border-[#2BB3C0] rounded-md text-[#F1F5F6] placeholder-[#526873] outline-none"
             />
             <button
               type="button"
@@ -1583,7 +1614,7 @@ export const VoiceDnaSettingsTab: React.FC<VoiceDnaSettingsTabProps> = ({
                                   data-testid="creator-memory-edit-input"
                                   value={editingRuleText}
                                   onChange={(e) => setEditingRuleText(e.target.value)}
-                                  className="w-full px-2 py-1 text-xs bg-[#0D1418] border border-[#2BB3C0] rounded text-[#F1F5F6] outline-none"
+                                  className="w-full min-w-0 px-2 py-1 text-base sm:text-sm bg-[#0D1418] border border-[#2BB3C0] rounded text-[#F1F5F6] outline-none"
                                 />
                                 <div className="flex items-center justify-end gap-1.5">
                                   <button

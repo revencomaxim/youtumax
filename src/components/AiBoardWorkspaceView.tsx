@@ -8,6 +8,8 @@ import {
   ChevronUp,
   Clock,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   Flame,
   Folder,
@@ -46,6 +48,8 @@ import {
   createStarterFiveStepAgentBoard,
 } from '../data/aiBoardTemplates';
 import type { PendingBoardImportRequest } from './BoardImportModal';
+import type { MobileBoardTab } from './AiBoardMobileView';
+import { loadBoardToolsHidden, saveBoardToolsHidden } from '../utils/boardToolsVisibility';
 import { placeImportedNodeIntoExistingBoard } from '../utils/boardImportUtils';
 import {
   AiBoard,
@@ -99,6 +103,7 @@ import {
   sortStrategyBoardsForSidebar,
 } from '../utils/aiBoardUtils';
 import { LAYER_CLASS } from '../utils/layerScale';
+import { getDefaultBoardMobileTab } from '../utils/sourcesFilterUtils';
 import { resolveFullscreenShortcutAction } from '../utils/viewportUtils';
 import type {
   InstagramBoardSuggestion,
@@ -336,6 +341,19 @@ export const AiBoardWorkspaceView: React.FC<AiBoardWorkspaceViewProps> = ({
   };
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [boardMobileTab, setBoardMobileTab] = useState<MobileBoardTab>(() =>
+    getDefaultBoardMobileTab(typeof window !== 'undefined' ? window.innerWidth : undefined)
+  );
+  const [areBoardToolsHidden, setAreBoardToolsHidden] = useState<boolean>(() =>
+    loadBoardToolsHidden()
+  );
+  const handleToggleBoardToolsHidden = () => {
+    setAreBoardToolsHidden((prev) => {
+      const next = !prev;
+      saveBoardToolsHidden(next);
+      return next;
+    });
+  };
   const [functionsExpanded, setFunctionsExpanded] = useState(true);
   const functionsSwipeStartYRef = useRef<number | null>(null);
   const swipeHandledRef = useRef(false);
@@ -1835,6 +1853,36 @@ export const AiBoardWorkspaceView: React.FC<AiBoardWorkspaceViewProps> = ({
               <Keyboard className="w-3.5 h-3.5" />
             </button>
 
+            {section === 'canvas' && (
+              <button
+                type="button"
+                data-testid="board-tools-visibility-toggle"
+                aria-expanded={!areBoardToolsHidden}
+                aria-label={areBoardToolsHidden ? 'Show board tools' : 'Hide board tools'}
+                title={areBoardToolsHidden ? 'Show board tools' : 'Hide board tools'}
+                onClick={handleToggleBoardToolsHidden}
+                className={`${
+                  boardMobileTab === 'chat' ? 'hidden md:inline-flex' : 'inline-flex'
+                } min-h-[34px] min-w-[34px] items-center gap-1.5 px-2.5 py-1.5 rounded-xl sm:rounded-lg text-xs font-semibold border cursor-pointer whitespace-nowrap transition-colors shrink-0 ${
+                  areBoardToolsHidden
+                    ? 'border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#F59E0B]'
+                    : 'border-white/[0.08] bg-[#111419] text-[#A1A1AA] hover:text-[#F8FAFC] hover:border-white/[0.2]'
+                }`}
+              >
+                {areBoardToolsHidden ? (
+                  <>
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Show Tools</span>
+                  </>
+                ) : (
+                  <>
+                    <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Hide Tools</span>
+                  </>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="mr-board-fullscreen-btn"
@@ -1957,6 +2005,10 @@ export const AiBoardWorkspaceView: React.FC<AiBoardWorkspaceViewProps> = ({
               onStartFilmingFromReadyPost={onStartFilmingFromReadyPost}
               layoutActionRequest={layoutActionRequest}
               onConsumeLayoutAction={() => setLayoutActionRequest(null)}
+              mobileTab={boardMobileTab}
+              onChangeMobileTab={setBoardMobileTab}
+              areBoardToolsHidden={areBoardToolsHidden}
+              onToggleBoardToolsHidden={handleToggleBoardToolsHidden}
             />
           )}
 
@@ -1989,7 +2041,7 @@ export const AiBoardWorkspaceView: React.FC<AiBoardWorkspaceViewProps> = ({
             />
           )}
 
-          {section === 'ig-pulse' && igPulseState && onChangeIgPulseUrl && onToggleIgPulseAutoSync && onSyncIgPulseNow && onScheduleIgPulseReminder && onScheduleAllIgPulseReminders && onDropIgPulseSuggestion && onDropAllIgPulseSuggestions && (
+          {section === 'ig-pulse' && igPulseState && onChangeIgPulseUrl && onSyncIgPulseNow && onScheduleIgPulseReminder && onScheduleAllIgPulseReminders && onDropIgPulseSuggestion && onDropAllIgPulseSuggestions && (
             <div
               data-testid="ai-board-ig-pulse-view"
               className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 pb-20 lg:pb-8"

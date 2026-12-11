@@ -28,12 +28,15 @@ import {
   deriveHumanReadableReelTitle,
   ensureReelVideoCached,
   extractExactInstagramShortcode,
+  fetchInstagramProfileViaScrapeCreators,
   getDashboardOutlierWinner,
   getNicheScoutCooldownStatus,
   getUserRadarStatus,
   ingestReelByUrl,
   isInstagramReelNode,
   isReelEligibleForBackgroundRefresh,
+  listTrackedCreators,
+  listUserTrackedHandles,
   loadMoreReelsFromApi,
   mergeCreatorRow,
   mergeReelRow,
@@ -57,6 +60,7 @@ import {
   scoutNicheReels,
   syncCreatorChannel,
   trackUserChannel,
+  untrackUserChannel,
   type GlobalCreatorRow,
   type GlobalReelRow,
   type NicheSyncLogRow,
@@ -84,6 +88,12 @@ function createMockSupabase(initial?: {
   vaultReels?: Array<{ user_id: string; shortcode: string; saved_from?: string }>;
   nicheLogs?: NicheSyncLogRow[];
   radarProfiles?: UserRadarProfileRow[];
+  impressions?: Array<{
+    user_id: string;
+    shortcode: string;
+    interaction: string;
+    last_seen_at: string;
+  }>;
 }) {
   const creators = new Map<string, GlobalCreatorRow>(
     (initial?.creators || []).map((c) => [c.handle, { ...c }])
@@ -106,6 +116,12 @@ function createMockSupabase(initial?: {
   const radarProfiles = new Map<string, UserRadarProfileRow>(
     (initial?.radarProfiles || []).map((p) => [p.user_id, { ...p }])
   );
+  const impressions = new Map<
+    string,
+    { user_id: string; shortcode: string; interaction: string; last_seen_at: string }
+  >(
+    (initial?.impressions || []).map((imp) => [`${imp.user_id}:${imp.shortcode}`, { ...imp }])
+  );
 
   const client = {
     from(table: string) {
@@ -121,6 +137,7 @@ function createMockSupabase(initial?: {
         if (table === 'user_vault_reels') return Array.from(vaultReels.values());
         if (table === 'niche_sync_log') return Array.from(nicheLogs.values()) as unknown as Array<Record<string, unknown>>;
         if (table === 'user_radar_profiles') return Array.from(radarProfiles.values()) as unknown as Array<Record<string, unknown>>;
+        if (table === 'user_reel_impressions') return Array.from(impressions.values());
         return [];
       };
 
@@ -514,6 +531,138 @@ describe('Fix 3: Per-user Supabase user_tracked_channels & user_vault_reels', ()
     assert.equal(ownHandleWinner.source, 'own_handle');
     assert.equal(ownHandleWinner.reel?.shortcode, 'AlIcE1234');
     assert.equal(ownHandleWinner.reel?.creator_handle, 'alice');
+  });
+
+  it('strictly isolates tracked creators per user_id, rejects unauthenticated writes, and never auto-tracks on non-track actions', async () => {
+    const mock = createMockSupabase({
+      creators: [
+        {
+          handle: 'devinjatho',
+          full_name: 'Devin Jatho',
+          avatar_r2_url: null,
+          followers_count: 420_000,
+          median_views: 180_000,
+          last_synced_at: new Date().toISOString(),
+        },
+        {
+          handle: 'kallaway',
+          full_name: 'Kallaway',
+          avatar_r2_url: null,
+          followers_count: 300_000,
+          median_views: 120_000,
+          last_synced_at: new Date().toISOString(),
+        },
+      ],
+      reels: [
+        {
+          shortcode: 'DeViN0001_',
+          permalink: 'https://www.instagram.com/reel/DeViN0001_/',
+          creator_handle: 'devinjatho',
+          title: 'Devin hook breakdown',
+          caption: 'Hook structure breakdown',
+          thumb_r2_url: 'https://pub-676aa5ef53ae46baa4b9af1c96236e13.r2.dev/thumbs/DeViN0001_.jpg',
+          video_r2_url: null,
+          video_cached: false,
+          views: 310_000,
+          likes: 12_000,
+          comments: 210,
+          outlier_score: 4.5,
+          engagement_rate: 3.9,
+          posted_at: '2026-05-10T00:00:00Z',
+          last_stats_refresh_at: '2026-05-11T00:00:00Z',
+        },
+        {
+          shortcode: 'KaLlA0002_',
+          permalink: 'https://www.instagram.com/reel/KaLlA0002_/',
+          creator_handle: 'kallaway',
+          title: 'Kallaway pacing lesson',
+          caption: 'Pacing beats',
+          thumb_r2_url: 'https://pub-676aa5ef53ae46baa4b9af1c96236e13.r2.dev/thumbs/KaLlA0002_.jpg',
+          video_r2_url: null,
+          video_cached: false,
+          views: 220_000,
+          likes: 9_000,
+          comments: 150,
+          outlier_score: 2.8,
+          engagement_rate: 4.1,
+          posted_at: '2026-05-09T00:00:00Z',
+          last_stats_refresh_at: '2026-05-11T00:00:00Z',
+        },
+      ],
+    });
+
+    // 1. Account A explicitly tracks @devinjatho
+    await trackUserChannel(
+      { userId: 'user_a', handle: '@devinjatho' },
+      { supabase: mock.supabase }
+    );
+
+    // 2. Account B has 0 tracked creators — must NEVER see Account A's tracked creators
+    const userBTrackedFeed = await queryReelsFeed(
+      { userId: 'user_b', tab: 'tracked' },
+      { supabase: mock.supabase }
+    );
+    assert.deepEqual(userBTrackedFeed.trackedHandles, []);
+    assert.equal(userBTrackedFeed.reels.length, 0);
+    assert.equal(userBTrackedFeed.creators.length, 0);
+
+    const userBAllFeed = await queryReelsFeed(
+      { userId: 'user_b', tab: 'all' },
+      { supabase: mock.supabase }
+    );
+    assert.deepEqual(userBAllFeed.trackedHandles, []);
+    assert.equal(
+      userBAllFeed.creators.every((c) => c.is_tracked === false),
+      true
+    );
+
+    const userBCreators = await listTrackedCreators('user_b', { supabase: mock.supabase });
+    assert.equal(
+      userBCreators.every((c) => c.is_tracked === false),
+      true
+    );
+
+    // 3. Account B saving a Reel to Vault or syncing a creator NEVER auto-tracks that creator
+    await saveUserVaultReel(
+      { userId: 'user_b', shortcode: 'DeViN0001_', savedFrom: 'manual' },
+      { supabase: mock.supabase }
+    );
+    await syncCreatorChannel({ handle: 'kallaway' }, { supabase: mock.supabase });
+    const userBHandlesAfterPassiveActions = await listUserTrackedHandles('user_b', {
+      supabase: mock.supabase,
+    });
+    assert.deepEqual(userBHandlesAfterPassiveActions, []);
+
+    // 4. Both Account A and Account B can independently track @devinjatho; A untracking does not affect B
+    await trackUserChannel(
+      { userId: 'user_b', handle: '@devinjatho' },
+      { supabase: mock.supabase }
+    );
+    await untrackUserChannel(
+      { userId: 'user_a', handle: 'devinjatho' },
+      { supabase: mock.supabase }
+    );
+    assert.deepEqual(await listUserTrackedHandles('user_a', { supabase: mock.supabase }), []);
+    assert.deepEqual(await listUserTrackedHandles('user_b', { supabase: mock.supabase }), [
+      'devinjatho',
+    ]);
+
+    // 5. Unauthenticated requests must reject track/untrack and short-circuit tab=tracked to empty
+    await assert.rejects(
+      () => trackUserChannel({ userId: '', handle: 'devinjatho' }, { supabase: mock.supabase }),
+      /authentication required/i
+    );
+    await assert.rejects(
+      () => untrackUserChannel({ userId: '', handle: 'devinjatho' }, { supabase: mock.supabase }),
+      /authentication required/i
+    );
+    const anonTrackedFeed = await queryReelsFeed(
+      { userId: '', tab: 'tracked' },
+      { supabase: mock.supabase }
+    );
+    assert.deepEqual(anonTrackedFeed.trackedHandles, []);
+    assert.equal(anonTrackedFeed.reels.length, 0);
+    assert.equal(anonTrackedFeed.creators.length, 0);
   });
 });
 
@@ -999,7 +1148,7 @@ describe('Automated Onboarding -> DB-First VideoRadar Seeding -> Strict Zero-API
     assert.ok(analyzed.interest_tags.every((t) => /^[a-z0-9-]+$/.test(t)));
   });
 
-  it('Step A: serves >= 16 matching DB Reels with 0 API calls and auto-links up to 5 creators ONLY if user has 0 tracked channels', async () => {
+  it('Step A: serves >= 16 matching DB Reels with 0 API calls and NEVER auto-links creators into user_tracked_channels', async () => {
     clearReelsServiceCachesForTests();
     const seededReels: GlobalReelRow[] = Array.from({ length: 18 }, (_, idx) => ({
       shortcode: `DbReEl${String(idx).padStart(2, '0')}_`,
@@ -1056,11 +1205,16 @@ describe('Automated Onboarding -> DB-First VideoRadar Seeding -> Strict Zero-API
     assert.equal(res.count, 18);
     assert.equal(res.creditsUsed, 0);
     assert.equal(externalCalls, 0);
-    assert.equal(res.linkedCreatorsCount, 5);
+    assert.equal(res.linkedCreatorsCount, 0);
+    assert.equal(mock.trackedChannels.size, 0);
+    assert.deepEqual(
+      await listUserTrackedHandles('user-fresh-1', { supabase: mock.supabase }),
+      []
+    );
     assert.equal(mock.radarProfiles.get('user-fresh-1')?.radar_status, 'ready');
     assert.equal(mock.radarProfiles.get('user-fresh-1')?.radar_seeded_count, 18);
 
-    // User who ALREADY has a tracked channel should NOT have extra channels auto-linked
+    // User who ALREADY has a tracked channel keeps ONLY their own explicit tracked channel
     mock.trackedChannels.set('user-existing-2:my_favorite_creator', {
       user_id: 'user-existing-2',
       creator_handle: 'my_favorite_creator',
@@ -1076,6 +1230,10 @@ describe('Automated Onboarding -> DB-First VideoRadar Seeding -> Strict Zero-API
     );
     assert.equal(res2.source, 'database');
     assert.equal(res2.linkedCreatorsCount, 0);
+    assert.deepEqual(
+      await listUserTrackedHandles('user-existing-2', { supabase: mock.supabase }),
+      ['my_favorite_creator']
+    );
     clearReelsServiceCachesForTests();
   });
 
@@ -2798,6 +2956,277 @@ describe('Nullable Views, 503 Free Retry & Zero-Credit Self-Healing Stats', () =
     clearReelsServiceCachesForTests();
   });
 });
+
+describe('fetchInstagramProfileViaScrapeCreators lightweight profile & Reels sync', () => {
+  it('pulls profile stats and recent Reels in parallel, handles partial failure, and skips when API key is missing', async () => {
+    const noKey = await fetchInstagramProfileViaScrapeCreators('@revenco.films', { env: {} });
+    assert.equal(noKey, null);
+
+    const invalidHandle = await fetchInstagramProfileViaScrapeCreators('https://www.instagram.com/reel/ABC123/', {
+      env: { SCRAPECREATORS_API_KEY: 'sc-test-key' },
+    });
+    assert.equal(invalidHandle, null);
+
+    const requested: string[] = [];
+    const snapshot = await fetchInstagramProfileViaScrapeCreators('@Revenco.Films', {
+      env: { SCRAPECREATORS_API_KEY: 'sc-test-key' },
+      fetchImpl: (async (url: string | URL) => {
+        const href = String(url);
+        requested.push(href);
+        if (href.includes('/v1/instagram/profile')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                user: {
+                  username: 'revenco.films',
+                  full_name: 'Revenco Films',
+                  profile_pic_url_hd: 'https://scontent.cdninstagram.com/avatar.jpg',
+                  edge_followed_by: { count: 4820 },
+                  edge_owner_to_timeline_media: { count: 64 },
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (href.includes('/v1/instagram/user/reels') && href.includes('require_play_counts=true')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  media: {
+                    code: 'ReVeNcO1_',
+                    ig_play_count: 34_900,
+                    like_count: 1_240,
+                    comment_count: 42,
+                    taken_at: 1765450000,
+                    caption: { text: 'One light portrait setup' },
+                    display_url: 'https://scontent.cdninstagram.com/revenco1.jpg',
+                    video_versions: [{ url: 'https://video.cdninstagram.com/revenco1.mp4' }],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        throw new Error(`Unexpected URL: ${href}`);
+      }) as unknown as typeof fetch,
+    });
+
+    assert.ok(snapshot);
+    assert.equal(snapshot.username, 'revenco.films');
+    assert.equal(snapshot.fullName, 'Revenco Films');
+    assert.equal(snapshot.followersCount, 4820);
+    assert.equal(snapshot.postsCount, 64);
+    assert.equal(snapshot.recentPosts.length, 1);
+    assert.equal(snapshot.recentPosts[0]?.shortcode, 'ReVeNcO1_');
+    assert.equal(snapshot.recentPosts[0]?.views, 34_900);
+    assert.equal(snapshot.recentPosts[0]?.likes, 1_240);
+    assert.equal(snapshot.recentPosts[0]?.comments, 42);
+    assert.ok(requested.some((u) => u.includes('/v1/instagram/profile?handle=revenco.films')));
+    assert.ok(
+      requested.some((u) =>
+        u.includes('/v1/instagram/user/reels?handle=revenco.films&require_play_counts=true')
+      )
+    );
+
+    // Resilience: if /v1/instagram/profile fails, recent Reels still return cleanly
+    const partial = await fetchInstagramProfileViaScrapeCreators('revenco.films', {
+      env: { SCRAPECREATORS_API_KEY: 'sc-test-key' },
+      fetchImpl: (async (url: string | URL) => {
+        const href = String(url);
+        if (href.includes('/v1/instagram/profile')) {
+          return new Response('Upstream error', { status: 502 });
+        }
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                media: {
+                  code: 'PaRtIaL2_',
+                  play_count: 9_100,
+                  like_count: 300,
+                  comment_count: 11,
+                  caption: { text: 'Backup reel' },
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as unknown as typeof fetch,
+    });
+    assert.ok(partial);
+    assert.equal(partial.username, 'revenco.films');
+    assert.equal(partial.followersCount, 0);
+    assert.equal(partial.recentPosts.length, 1);
+    assert.equal(partial.recentPosts[0]?.views, 9_100);
+  });
+
+  it('queryReelsFeed Discover mode prioritizes Creator DNA niche + custom keywords and excludes seen/excluded shortcodes', async () => {
+    const nowMs = Date.parse('2026-12-11T12:00:00.000Z');
+    const mkReel = (overrides: Partial<GlobalReelRow>): GlobalReelRow => ({
+      shortcode: 'BASE1',
+      permalink: 'https://www.instagram.com/reel/BASE1/',
+      creator_handle: 'creator_a',
+      title: 'Generic reel',
+      caption: 'General post',
+      thumb_r2_url: 'https://pub-test.r2.dev/base.jpg',
+      video_r2_url: null,
+      video_cached: false,
+      views: 150_000,
+      likes: 6_000,
+      comments: 140,
+      outlier_score: 3.1,
+      engagement_rate: 4.1,
+      posted_at: '2026-12-10T10:00:00.000Z',
+      last_stats_refresh_at: '2026-12-11T10:00:00.000Z',
+      niche_tags: ['general'],
+      trend_keywords: [],
+      ...overrides,
+    });
+
+    const mock = createMockSupabase({
+      radarProfiles: [
+        {
+          user_id: 'uid-niche-user',
+          niche_key: 'specialty_coffee',
+          niche_label: 'Specialty Coffee',
+          voice_summary: 'Crisp educational barista breakdowns',
+          interest_tags: ['espresso', 'pour_over'],
+          radar_status: 'ready',
+          radar_seeded_count: 10,
+          seeded_at: '2026-12-10T10:00:00.000Z',
+          radar_last_error: null,
+          updated_at: '2026-12-11T10:00:00.000Z',
+        },
+      ],
+      reels: [
+        mkReel({
+          shortcode: 'NICHE_UNSEEN_1',
+          creator_handle: 'barista_one',
+          title: 'How to dial in light roast espresso',
+          niche_tags: ['specialty_coffee'],
+          views: 180_000,
+        }),
+        mkReel({
+          shortcode: 'NICHE_CUSTOM_2',
+          creator_handle: 'roaster_two',
+          title: 'My clean v60 pour over recipe',
+          caption: 'Custom coffee extraction notes',
+          niche_tags: ['lifestyle'],
+          views: 120_000,
+        }),
+        mkReel({
+          shortcode: 'NICHE_SEEN_3',
+          creator_handle: 'barista_three',
+          title: 'Espresso extraction timer guide',
+          niche_tags: ['specialty_coffee'],
+          views: 240_000,
+        }),
+        mkReel({
+          shortcode: 'NICHE_EXCLUDED_4',
+          creator_handle: 'barista_four',
+          title: 'Latte art microfoam breakdown',
+          niche_tags: ['specialty_coffee'],
+          views: 260_000,
+        }),
+        mkReel({
+          shortcode: 'OFFNICHE_VIRAL_5',
+          creator_handle: 'crypto_whale',
+          title: 'Top 5 crypto memecoins this week',
+          caption: 'Web3 market update',
+          niche_tags: ['crypto'],
+          views: 2_500_000,
+          outlier_score: 12.0,
+        }),
+      ],
+      impressions: [
+        {
+          user_id: 'uid-niche-user',
+          shortcode: 'NICHE_SEEN_3',
+          interaction: 'viewed',
+          last_seen_at: '2026-12-10T12:00:00.000Z',
+        },
+      ],
+    });
+
+    const res = await queryReelsFeed(
+      {
+        userId: 'uid-niche-user',
+        feedMode: 'discover',
+        nicheKeywords: ['Specialty Coffee', 'pour over'],
+        excludeShortcodes: ['NICHE_EXCLUDED_4'],
+        sortBy: 'fresh_mix',
+        seed: 'new-user-seed',
+        minViews: 25_000,
+      },
+      { supabase: mock.supabase, nowMs: () => nowMs, skipBackgroundWorkers: true }
+    );
+
+    assert.equal(res.feed_mode, 'discover');
+    assert.equal(res.tracked_count, 0);
+    const returnedCodes = res.reels.map((r) => r.shortcode);
+    assert.ok(returnedCodes.includes('NICHE_UNSEEN_1'));
+    assert.ok(returnedCodes.includes('NICHE_CUSTOM_2'));
+    assert.ok(!returnedCodes.includes('NICHE_SEEN_3'), 'recently seen reel must be excluded in Discover');
+    assert.ok(!returnedCodes.includes('NICHE_EXCLUDED_4'), 'explicitly excluded shortcode must be omitted');
+    assert.ok(!returnedCodes.includes('OFFNICHE_VIRAL_5'), 'unrelated off-niche viral reel must never dump ahead of niche');
+  });
+
+  it('queryReelsFeed For You mode returns empty when 0 tracked channels and strictly isolates per-user tracked creators', async () => {
+    const mkReel = (shortcode: string, creator_handle: string, views = 90_000): GlobalReelRow => ({
+      shortcode,
+      permalink: `https://www.instagram.com/reel/${shortcode}/`,
+      creator_handle,
+      title: `Reel by ${creator_handle}`,
+      caption: 'Creator post',
+      thumb_r2_url: 'https://pub-test.r2.dev/thumb.jpg',
+      video_r2_url: null,
+      video_cached: false,
+      views,
+      likes: 3_000,
+      comments: 90,
+      outlier_score: 2.4,
+      engagement_rate: 3.4,
+      posted_at: '2026-12-10T10:00:00.000Z',
+      last_stats_refresh_at: '2026-12-11T10:00:00.000Z',
+      niche_tags: ['filmmaking'],
+      trend_keywords: [],
+    });
+
+    const mock = createMockSupabase({
+      trackedChannels: [{ user_id: 'uid-alice', creator_handle: 'alice_fav' }],
+      reels: [
+        mkReel('ALICE_TRACKED_1', 'alice_fav', 140_000),
+        mkReel('GLOBAL_OTHER_2', 'untracked_creator', 900_000),
+      ],
+    });
+
+    // User B has 0 tracked channels -> immediate empty response with tracked_count: 0 (no global fallback!)
+    const bobForYou = await queryReelsFeed(
+      { userId: 'uid-bob', feedMode: 'for_you', sortBy: 'posted_at' },
+      { supabase: mock.supabase, skipBackgroundWorkers: true }
+    );
+    assert.equal(bobForYou.feed_mode, 'for_you');
+    assert.equal(bobForYou.tracked_count, 0);
+    assert.deepEqual(bobForYou.reels, []);
+
+    // User A sees ONLY their own tracked creator's reels
+    const aliceForYou = await queryReelsFeed(
+      { userId: 'uid-alice', feedMode: 'for_you', sortBy: 'posted_at' },
+      { supabase: mock.supabase, skipBackgroundWorkers: true }
+    );
+    assert.equal(aliceForYou.feed_mode, 'for_you');
+    assert.equal(aliceForYou.tracked_count, 1);
+    assert.deepEqual(
+      aliceForYou.reels.map((r) => r.shortcode),
+      ['ALICE_TRACKED_1']
+    );
+  });
+});
+
 
 
 

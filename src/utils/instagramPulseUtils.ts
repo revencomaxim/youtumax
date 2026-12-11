@@ -4,9 +4,114 @@ import { resolveAccurateInstagramPostTimestamp } from './instagramEnrichmentPipe
 
 export type InstagramViewSource =
   | 'brightdata_api'
+  | 'scrapecreators_api'
   | 'apify_residential_proxy'
   | 'user_verified'
   | 'unavailable';
+
+const PLACEHOLDER_IG_HANDLES = new Set(['mr', 'yourhandle', 'creator', 'handle', 'yourbrand']);
+
+/**
+ * Normalizes any Instagram handle or profile URL (trims whitespace, strips full instagram.com/
+ * URL prefixes & query/hash suffixes, removes leading @, and lowercases cleanly).
+ * Returns '' for non-profile URLs (e.g. /reel/..., /p/...) or invalid handles.
+ */
+export function normalizeInstagramHandle(raw?: string | null): string {
+  let str = String(raw || '').trim();
+  if (!str) return '';
+
+  const hasIgDomain = /instagram\.com/i.test(str);
+  if (hasIgDomain) {
+    const urlMatch = str.match(/instagram\.com\/([A-Za-z0-9._]{1,30})(?:\/|\?|#|$)/i);
+    if (!urlMatch?.[1]) return '';
+    const candidate = urlMatch[1].toLowerCase();
+    if (
+      ['reel', 'reels', 'p', 'tv', 'stories', 'explore', 'share', 'accounts', 'direct', 'about', 'legal', 'developer', 'api', 'graphql'].includes(
+        candidate
+      )
+    ) {
+      return '';
+    }
+    str = candidate;
+  }
+
+  str = str.replace(/^@+/, '').replace(/[/?#].*$/, '').trim().toLowerCase();
+  if (!/^[a-z0-9._]{1,30}$/.test(str)) {
+    return '';
+  }
+  return str;
+}
+
+export function formatInstagramHandleDisplay(raw?: string | null): string {
+  const normalized = normalizeInstagramHandle(raw);
+  return normalized ? `@${normalized}` : '';
+}
+
+export function isPlaceholderInstagramHandle(raw?: string | null): boolean {
+  const normalized = normalizeInstagramHandle(raw);
+  if (!normalized) return true;
+  return PLACEHOLDER_IG_HANDLES.has(normalized);
+}
+
+export interface SavedInstagramHandleSourceProfile {
+  instagramHandle?: string | null;
+  instagramUrl?: string | null;
+  igHandle?: string | null;
+  handle?: string | null;
+  socialHandle?: string | null;
+  aiContext?: { creatorHandle?: string | null } | null;
+  analyzedLinks?: Array<{ kind?: string; url?: string | null }> | null;
+}
+
+/**
+ * Resolves the user's saved @handle from Creator DNA / profile or Brand profiles,
+ * returning `@handle` (e.g. `@revenco.films`) or '' if genuinely absent.
+ */
+export function resolveSavedInstagramHandleFromProfile(params: {
+  creatorProfile?: SavedInstagramHandleSourceProfile | null;
+  aiBoardBrands?: BrandProfile[];
+  activeAiBrandId?: string | null;
+}): string {
+  const cp = params.creatorProfile;
+  const fromAnalyzed = Array.isArray(cp?.analyzedLinks)
+    ? cp.analyzedLinks.find((l) => l?.kind === 'instagram' && l.url)?.url
+    : null;
+  const candidates: Array<string | null | undefined> = [
+    cp?.instagramHandle,
+    cp?.instagramUrl,
+    cp?.aiContext?.creatorHandle,
+    cp?.igHandle,
+    cp?.handle,
+    cp?.socialHandle,
+    fromAnalyzed,
+    extractSharedInstagramHandle(params.aiBoardBrands || [], params.activeAiBrandId),
+  ];
+  for (const cand of candidates) {
+    if (!cand) continue;
+    const norm = normalizeInstagramHandle(cand);
+    if (norm && !PLACEHOLDER_IG_HANDLES.has(norm)) {
+      return `@${norm}`;
+    }
+  }
+  return '';
+}
+
+export function formatPulseUpdatedLabel(
+  lastSyncedAt?: string | null,
+  nowMs: number = Date.now()
+): string {
+  if (!lastSyncedAt) return '';
+  const syncedMs = Date.parse(lastSyncedAt);
+  if (!Number.isFinite(syncedMs)) return '';
+  const diffMs = Math.max(0, nowMs - syncedMs);
+  if (diffMs < 60_000) return 'Updated just now';
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return `Updated ${mins}m ago`;
+  const hours = Math.floor(diffMs / 3_600_000);
+  if (hours < 24) return `Updated ${hours}h ago`;
+  const days = Math.floor(diffMs / 86_400_000);
+  return `Updated ${days}d ago`;
+}
 
 export type InstagramReelContextSource =
   | 'linked_script'
@@ -136,6 +241,7 @@ export interface InstagramDailyPulseState {
   autoSyncDaily: boolean;
   timelineWindow?: PulseTimelineWindow;
   lastSyncedDateKey: string | null;
+  lastSyncedAt?: string | null;
   latestSnapshot: InstagramDailySnapshot | null;
   latestAnalysis: InstagramPulseAnalysis | null;
   history: InstagramDailySnapshot[];
@@ -153,6 +259,7 @@ export function createDefaultInstagramPulseState(defaultHandle = ''): InstagramD
     autoSyncDaily: true,
     timelineWindow: '30d',
     lastSyncedDateKey: null,
+    lastSyncedAt: null,
     latestSnapshot: null,
     latestAnalysis: null,
     history: [],
@@ -319,9 +426,10 @@ function recalculateSnapshotMetrics(
         enrichmentStatus: 'enriched',
       };
     }
-    // 2. Bright Data API (or legacy/verified) enriched view count
+    // 2. Bright Data / ScrapeCreators API (or legacy/verified) enriched view count
     if (
       (post.viewSource === 'brightdata_api' ||
+        post.viewSource === 'scrapecreators_api' ||
         post.viewSource === 'apify_residential_proxy' ||
         post.viewSource === 'user_verified') &&
       numericView !== null
@@ -377,7 +485,7 @@ function recalculateSnapshotMetrics(
 export interface CachedEnrichedMetricEntry {
   shortcode: string;
   views: number | null;
-  viewSource: 'brightdata_api' | 'apify_residential_proxy' | 'user_verified' | null;
+  viewSource: 'brightdata_api' | 'scrapecreators_api' | 'apify_residential_proxy' | 'user_verified' | null;
   views_updated_at?: string | null;
   viewsFetchedAt: string | null;
   enrichmentStatus: 'pending' | 'enriched' | 'unavailable';
@@ -940,12 +1048,14 @@ export function applyBulkVerifiedViews(
 export function loadInstagramPulseState(defaultHandle = ''): InstagramDailyPulseState {
   try {
     const raw = localStorage.getItem(LS_INSTAGRAM_DAILY_PULSE);
-    if (!raw) return createDefaultInstagramPulseState(defaultHandle);
+    const formattedDefault = formatInstagramHandleDisplay(defaultHandle) || defaultHandle;
+    if (!raw) return createDefaultInstagramPulseState(formattedDefault);
     const parsed = JSON.parse(raw) as Partial<InstagramDailyPulseState>;
+    const rawStored = typeof parsed.instagramUrlOrHandle === 'string' ? parsed.instagramUrlOrHandle.trim() : '';
     const normalizedStoredHandle =
-      parsed.instagramUrlOrHandle && /revenco\.film/i.test(parsed.instagramUrlOrHandle) && !parsed.latestSnapshot
-        ? defaultHandle
-        : parsed.instagramUrlOrHandle ?? defaultHandle;
+      rawStored && !isPlaceholderInstagramHandle(rawStored)
+        ? formatInstagramHandleDisplay(rawStored) || rawStored
+        : formattedDefault;
     const manualViews: Record<string, number> =
       parsed.manualVerifiedViews && typeof parsed.manualVerifiedViews === 'object'
         ? parsed.manualVerifiedViews
@@ -957,10 +1067,14 @@ export function loadInstagramPulseState(defaultHandle = ''): InstagramDailyPulse
       ? parsed.history.slice(0, 30).map((snap) => recalculateSnapshotMetrics(snap, manualViews))
       : [];
     return {
-      ...createDefaultInstagramPulseState(defaultHandle),
+      ...createDefaultInstagramPulseState(formattedDefault),
       ...parsed,
       timelineWindow: normalizePulseTimelineWindow(parsed.timelineWindow),
       instagramUrlOrHandle: normalizedStoredHandle,
+      lastSyncedAt:
+        typeof parsed.lastSyncedAt === 'string' && parsed.lastSyncedAt
+          ? parsed.lastSyncedAt
+          : sanitizedLatest?.syncedAt || null,
       manualVerifiedViews: manualViews,
       latestSnapshot: sanitizedLatest,
       history: sanitizedHistory,
@@ -968,7 +1082,7 @@ export function loadInstagramPulseState(defaultHandle = ''): InstagramDailyPulse
       droppedSuggestionIds: Array.isArray(parsed.droppedSuggestionIds) ? parsed.droppedSuggestionIds : [],
     };
   } catch {
-    return createDefaultInstagramPulseState(defaultHandle);
+    return createDefaultInstagramPulseState(formatInstagramHandleDisplay(defaultHandle) || defaultHandle);
   }
 }
 
@@ -1101,10 +1215,12 @@ export function mergeDailyPulseResult(
       )
   );
   const nextHistory = [calibratedSnapshot, ...filteredHistory].slice(0, 30);
+  const displayHandle = formatInstagramHandleDisplay(calibratedSnapshot.username);
   return {
     ...prev,
-    instagramUrlOrHandle: calibratedSnapshot.profileUrl || prev.instagramUrlOrHandle,
+    instagramUrlOrHandle: displayHandle || calibratedSnapshot.profileUrl || prev.instagramUrlOrHandle,
     lastSyncedDateKey: calibratedSnapshot.dateKey,
+    lastSyncedAt: calibratedSnapshot.syncedAt || new Date().toISOString(),
     latestSnapshot: calibratedSnapshot,
     latestAnalysis: analysis,
     history: nextHistory,

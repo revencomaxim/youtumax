@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BookmarkPlus,
   Check,
+  ChevronDown,
   Copy,
-  FileText,
+  FileEdit,
   Film,
   FolderPlus,
   GitBranch,
@@ -13,13 +15,14 @@ import {
   MessageSquare,
   MessageSquarePlus,
   Mic,
-  Play,
+  MoreHorizontal,
   Plus,
   Repeat2,
-  Square,
+  SlidersHorizontal,
   StickyNote,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   AiBoard,
@@ -32,8 +35,17 @@ import {
   SlashPromptItem,
 } from '../types/aiBoard';
 import type { ProductionFormat } from '../types/script';
-import { getGroupMemberNodeIds, resolveVideoEmbedInfo } from '../utils/aiBoardUtils';
+import { getGroupMemberNodeIds } from '../utils/aiBoardUtils';
+import {
+  canCreateMindmapFromNode,
+  computeInitialCollapsedGroupIds,
+  formatSourceTypeBadge,
+  matchesSourceFilter,
+  SOURCE_FILTER_OPTIONS,
+  SourceCategoryFilter,
+} from '../utils/sourcesFilterUtils';
 import { AiBoardChatNode } from './AiBoardChatNode';
+import { SourceCardFocusEditor } from './SourceCardFocusEditor';
 
 export type MobileBoardTab = 'chat' | 'sources' | 'canvas';
 
@@ -64,8 +76,8 @@ interface AiBoardMobileViewProps {
   onNodeToMindmap: (node: AiBoardNode) => void;
   onAddLink: () => void;
   onAddVoice: () => void;
-  onAddNote: () => void;
-  onAddNoteToGroup?: (groupId: string) => void;
+  onAddNote: () => AiBoardNode | void;
+  onAddNoteToGroup?: (groupId: string) => string | void;
   onAddMedia: () => void;
   onAddGroup: () => void;
   onAddChatNode: () => void;
@@ -103,6 +115,8 @@ interface AiBoardMobileViewProps {
   cameraGear?: string;
   copilotOpen?: boolean;
   onToggleCopilot?: () => void;
+  areBoardToolsHidden?: boolean;
+  onToggleBoardToolsHidden?: () => void;
 }
 
 export const AiBoardMobileSegmentedBar: React.FC<{
@@ -186,7 +200,7 @@ export const AiBoardMobileView: React.FC<AiBoardMobileViewProps> = ({
   onDeleteNode,
   onDuplicateNode,
   onDeleteGroup,
-  onUpdateGroupTitle,
+  onUpdateGroupTitle: _onUpdateGroupTitle,
   onToggleVoiceRecord,
   onNodeToMindmap,
   onAddLink,
@@ -208,8 +222,65 @@ export const AiBoardMobileView: React.FC<AiBoardMobileViewProps> = ({
   cameraGear,
   copilotOpen = false,
   onToggleCopilot,
+  areBoardToolsHidden = false,
+  onToggleBoardToolsHidden,
 }) => {
-  const [playingNodeId, setPlayingNodeId] = useState<string | null>(null);
+  const [sourceFilter, setSourceFilter] = useState<SourceCategoryFilter>('all');
+  const [collapsedGroupIds, setCollapsedGroupIds] = useState<Record<string, boolean>>(() =>
+    computeInitialCollapsedGroupIds(board.groups)
+  );
+  const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+  const [autoFocusNodeId, setAutoFocusNodeId] = useState<string | null>(null);
+  const [actionSheetNodeId, setActionSheetNodeId] = useState<string | null>(null);
+
+  const prevBoardIdRef = useRef<string>(board.id);
+  const knownGroupIdsRef = useRef<Set<string>>(new Set(board.groups.map((g) => g.id)));
+
+  // Recompute initial collapse defaults only when switching boards
+  useEffect(() => {
+    if (prevBoardIdRef.current !== board.id) {
+      prevBoardIdRef.current = board.id;
+      knownGroupIdsRef.current = new Set(board.groups.map((g) => g.id));
+      setCollapsedGroupIds(computeInitialCollapsedGroupIds(board.groups));
+      setFocusedNodeId(null);
+      setActionSheetNodeId(null);
+      setSourceFilter('all');
+      return;
+    }
+
+    // Ensure newly added groups appear expanded automatically
+    const nextKnown = knownGroupIdsRef.current;
+    const newlyAddedIds: string[] = [];
+    board.groups.forEach((g) => {
+      if (!nextKnown.has(g.id)) {
+        nextKnown.add(g.id);
+        newlyAddedIds.push(g.id);
+      }
+    });
+    if (newlyAddedIds.length > 0) {
+      setCollapsedGroupIds((prev) => {
+        const next = { ...prev };
+        newlyAddedIds.forEach((id) => {
+          next[id] = false;
+        });
+        return next;
+      });
+    }
+  }, [board.id, board.groups]);
+
+  // Dismiss action sheet on Escape
+  useEffect(() => {
+    if (!actionSheetNodeId) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setActionSheetNodeId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [actionSheetNodeId]);
+
   const chatNodes = board.nodes.filter((n) => n.kind === 'chat');
   const primaryChat = chatNodes[0] || null;
   const sourceNodes = board.nodes.filter((n) => n.kind !== 'chat');
@@ -219,282 +290,233 @@ export const AiBoardMobileView: React.FC<AiBoardMobileViewProps> = ({
     sourceNodes.filter((n) => isSourceWiredToPrimary(n.id, 'node')).length;
 
   // Partition nodes by group membership
-  const groupedNodeIds = new Set<string>();
-  const groupBuckets: Array<{ group: AiBoardGroup; members: AiBoardNode[] }> = board.groups.map(
-    (group) => {
-      const ids = getGroupMemberNodeIds(group, board.nodes);
-      ids.forEach((id) => groupedNodeIds.add(id));
-      const members = sourceNodes.filter((n) => ids.includes(n.id));
-      return { group, members };
-    }
+  const { groupBuckets, ungroupedNodes, groupTitleByNodeId } = useMemo(() => {
+    const groupedNodeIds = new Set<string>();
+    const titleByNodeId: Record<string, string> = {};
+    const buckets: Array<{ group: AiBoardGroup; members: AiBoardNode[] }> = board.groups.map(
+      (group) => {
+        const ids = getGroupMemberNodeIds(group, board.nodes);
+        ids.forEach((id) => {
+          groupedNodeIds.add(id);
+          if (!titleByNodeId[id]) titleByNodeId[id] = group.title;
+        });
+        const members = sourceNodes.filter((n) => ids.includes(n.id));
+        return { group, members };
+      }
+    );
+    const ungrouped = sourceNodes.filter((n) => !groupedNodeIds.has(n.id));
+    return {
+      groupBuckets: buckets,
+      ungroupedNodes: ungrouped,
+      groupTitleByNodeId: titleByNodeId,
+    };
+  }, [board.groups, board.nodes, sourceNodes]);
+
+  const visibleGroupBuckets = useMemo(() => {
+    return groupBuckets
+      .map(({ group, members }) => {
+        const filteredMembers = members.filter((node) =>
+          matchesSourceFilter(node, sourceFilter, isSourceWiredToPrimary(node.id, 'node'))
+        );
+        return { group, members, filteredMembers };
+      })
+      .filter(({ group, filteredMembers }) => {
+        if (sourceFilter === 'all') return true;
+        if (sourceFilter === 'wired') {
+          return filteredMembers.length > 0 || isSourceWiredToPrimary(group.id, 'group');
+        }
+        return filteredMembers.length > 0;
+      });
+  }, [groupBuckets, sourceFilter, isSourceWiredToPrimary]);
+
+  const filteredUngroupedNodes = useMemo(
+    () =>
+      ungroupedNodes.filter((node) =>
+        matchesSourceFilter(node, sourceFilter, isSourceWiredToPrimary(node.id, 'node'))
+      ),
+    [ungroupedNodes, sourceFilter, isSourceWiredToPrimary]
   );
-  const ungroupedNodes = sourceNodes.filter((n) => !groupedNodeIds.has(n.id));
+
+  const areAllGroupsCollapsed =
+    visibleGroupBuckets.length > 0 &&
+    visibleGroupBuckets.every(({ group }) => Boolean(collapsedGroupIds[group.id]));
+
+  const handleToggleAllGroups = () => {
+    const targetCollapsed = !areAllGroupsCollapsed;
+    setCollapsedGroupIds((prev) => {
+      const next = { ...prev };
+      visibleGroupBuckets.forEach(({ group }) => {
+        next[group.id] = targetCollapsed;
+      });
+      return next;
+    });
+  };
+
+  const toggleGroupCollapsed = (groupId: string) => {
+    setCollapsedGroupIds((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
+  };
+
+  const focusedNode = useMemo(
+    () => (focusedNodeId ? board.nodes.find((n) => n.id === focusedNodeId) || null : null),
+    [board.nodes, focusedNodeId]
+  );
+
+  const actionSheetNode = useMemo(
+    () =>
+      actionSheetNodeId ? board.nodes.find((n) => n.id === actionSheetNodeId) || null : null,
+    [board.nodes, actionSheetNodeId]
+  );
+
+  const openFocusEditor = (nodeId: string, autoFocus = false) => {
+    setActionSheetNodeId(null);
+    setAutoFocusNodeId(autoFocus ? nodeId : null);
+    setFocusedNodeId(nodeId);
+  };
+
+  const handleQuickAddNoteInGroup = (groupId: string) => {
+    if (!onAddNoteToGroup) return;
+    setCollapsedGroupIds((prev) => ({ ...prev, [groupId]: false }));
+    const createdId = onAddNoteToGroup(groupId);
+    if (typeof createdId === 'string' && createdId) {
+      openFocusEditor(createdId, true);
+    }
+  };
+
+  const handleBottomAddNote = () => {
+    const created = onAddNote();
+    if (created && created.id) {
+      openFocusEditor(created.id, true);
+    }
+  };
 
   const renderSourceCard = (node: AiBoardNode) => {
     const wired = isSourceWiredToPrimary(node.id, 'node');
     const isRecording = recordingNodeId === node.id;
     const isTranscribing = transcribingNodeId === node.id;
-    const isMindmapping = mindmapLoadingId === node.id;
+    const badge = formatSourceTypeBadge(node);
+    const trimmedContent = node.content.trim();
+    const highlights = Array.isArray(node.highlights) ? node.highlights.slice(0, 3) : [];
 
     return (
       <article
         key={node.id}
+        role="button"
+        tabIndex={0}
         data-testid={`ai-board-mobile-node-${node.id}`}
-        className="rounded-2xl border border-[var(--ab-border)] overflow-hidden"
-        style={{ backgroundColor: 'var(--ab-surface)' }}
+        onClick={() => openFocusEditor(node.id, false)}
+        onKeyDown={(e) => {
+          if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            openFocusEditor(node.id, false);
+          }
+        }}
+        className="rounded-xl border border-white/[0.08] hover:border-white/[0.16] bg-[#0B0D10] p-3 transition-colors cursor-pointer text-left"
       >
-        {/* Header */}
-        <div
-          className="px-3.5 py-2.5 border-b border-[var(--ab-border)] flex items-center justify-between gap-2"
-          style={{ backgroundColor: 'var(--ab-surface-elevated)' }}
-        >
+        {/* Header Row: Dot + Title + Mono Badge | Wire Pill + Overflow Menu */}
+        <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <span
-              className="w-2.5 h-2.5 rounded-full shrink-0"
+              className="w-2 h-2 rounded-full shrink-0"
               style={{ backgroundColor: node.accentColor }}
             />
-            <input
-              aria-label="Card title"
-              value={node.title}
-              onChange={(e) => onUpdateNode(node.id, { title: e.target.value })}
-              className="bg-transparent text-base sm:text-sm font-semibold text-[var(--ab-text)] focus:outline-none truncate flex-1 min-w-0"
-            />
+            <h4 className="text-sm font-semibold text-[#F8FAFC] truncate min-w-0">
+              {node.title || 'Untitled Card'}
+            </h4>
+            <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.06] text-zinc-400 shrink-0">
+              {badge}
+            </span>
           </div>
-          <span className="text-[11px] font-mono uppercase text-[var(--ab-muted)] shrink-0">
-            {node.platform || node.kind}
-          </span>
-        </div>
 
-        {/* Body */}
-        <div className="p-3.5 space-y-2.5">
-          {(() => {
-            const nodeEmbed = node.sourceUrl
-              ? resolveVideoEmbedInfo(node.sourceUrl, { autoplay: true })
-              : null;
-            const isPlayingCard =
-              playingNodeId === node.id &&
-              Boolean(nodeEmbed?.isEmbeddable && nodeEmbed.embedUrl);
-            const previewSrc =
-              node.imageDataUrl || node.thumbnailUrl || nodeEmbed?.thumbnailUrl || '';
-
-            if (isPlayingCard && nodeEmbed?.embedUrl) {
-              return (
-                <div className="space-y-2">
-                  <div className="w-full aspect-video rounded-xl overflow-hidden border border-[var(--ab-border)] bg-black">
-                    <iframe
-                      data-testid={`mobile-board-card-inline-player-${node.id}`}
-                      src={nodeEmbed.embedUrl}
-                      title={node.title}
-                      className="w-full h-full border-0"
-                      allow="autoplay; clipboard-write; encrypted-media; picture-in-picture; fullscreen"
-                      allowFullScreen
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setPlayingNodeId(null)}
-                    className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--ab-border)] text-xs font-medium text-[var(--ab-text)] inline-flex items-center gap-1.5 cursor-pointer"
-                    style={{ backgroundColor: 'var(--ab-surface-subtle)' }}
-                  >
-                    <Square className="w-3 h-3 fill-current" />
-                    Stop video
-                  </button>
-                </div>
-              );
-            }
-
-            if (!previewSrc) return null;
-
-            return (
-              <div className="relative rounded-xl overflow-hidden border border-[var(--ab-border)]">
-                <img
-                  src={previewSrc}
-                  alt={node.title}
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    e.currentTarget.style.display = 'none';
-                  }}
-                  className="w-full max-h-48 object-cover"
-                />
-                {nodeEmbed?.isEmbeddable && (
-                  <button
-                    type="button"
-                    data-testid={`mobile-board-card-play-btn-${node.id}`}
-                    aria-label={`Play ${node.title} inline`}
-                    onClick={() => setPlayingNodeId(node.id)}
-                    className="absolute bottom-2.5 right-2.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-black/80 hover:bg-[var(--ab-accent)] text-white border border-white/20 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    Play Live
-                  </button>
-                )}
-              </div>
-            );
-          })()}
-
-          {node.sourceUrl && (
-            <a
-              href={node.sourceUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="block text-xs font-mono text-[var(--ab-accent)] truncate hover:underline"
-            >
-              {node.sourceUrl}
-            </a>
-          )}
-
-          {node.kind === 'voice' && (
-            <div
-              className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-[var(--ab-border)]"
-              style={{ backgroundColor: 'var(--ab-surface-subtle)' }}
-            >
+          <div className="flex items-center gap-1.5 shrink-0">
+            {primaryChat && (
               <button
                 type="button"
-                disabled={isTranscribing}
-                onClick={() => onToggleVoiceRecord(node)}
-                className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                  isRecording ? 'bg-red-500 text-white' : 'bg-[var(--ab-accent)] text-white'
+                data-testid={`source-card-wire-btn-${node.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleDirectWire(node.id, 'node', node.title);
+                }}
+                className={`min-h-[30px] px-2.5 py-0.5 rounded-full text-[11px] font-semibold border cursor-pointer whitespace-nowrap inline-flex items-center gap-1 transition-colors ${
+                  wired
+                    ? 'border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#F59E0B]'
+                    : 'border-white/[0.08] bg-[#111419] text-zinc-400 hover:text-[#F8FAFC]'
+                }`}
+              >
+                {wired ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                {wired ? 'Wired' : 'Wire'}
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid={`source-card-actions-btn-${node.id}`}
+              aria-label={`Card actions for ${node.title || 'card'}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setActionSheetNodeId(node.id);
+              }}
+              className="min-w-[32px] min-h-[32px] rounded-lg border border-white/[0.08] bg-[#111419] text-zinc-400 hover:text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Optional Single-Line Source Meta (Link / Voice / Media) */}
+        {(node.sourceUrl || node.kind === 'voice' || node.fileName) && (
+          <div className="mt-1.5 flex items-center gap-2 min-w-0 text-[11px] font-mono">
+            {node.kind === 'voice' && (
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border shrink-0 ${
+                  isRecording
+                    ? 'border-red-500/40 bg-red-500/15 text-red-400'
+                    : 'border-white/[0.08] bg-[#111419] text-zinc-300'
                 }`}
               >
                 {isTranscribing ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : isRecording ? (
-                  <Square className="w-3.5 h-3.5" />
+                  <Loader2 className="w-3 h-3 animate-spin text-[#F59E0B]" />
                 ) : (
-                  <Mic className="w-3.5 h-3.5" />
+                  <Mic className="w-3 h-3 text-[#F59E0B]" />
                 )}
                 {isTranscribing
                   ? 'Transcribing...'
                   : isRecording
-                    ? `Stop (${recordingSeconds}s)`
-                    : 'Record Voice'}
-              </button>
-              <span className="text-xs font-mono tabular-nums text-[var(--ab-muted)]">
-                {node.durationSeconds ? `${node.durationSeconds}s clip` : 'Ready'}
+                    ? `Recording ${recordingSeconds}s`
+                    : node.durationSeconds
+                      ? `${node.durationSeconds}s clip`
+                      : 'Voice'}
               </span>
-            </div>
-          )}
-
-          <textarea
-            aria-label="Card content"
-            value={node.content}
-            onChange={(e) => onUpdateNode(node.id, { content: e.target.value })}
-            rows={node.kind === 'output' ? 5 : 3}
-            placeholder="Write or paste context..."
-            className="w-full resize-y bg-[var(--ab-surface-subtle)] rounded-xl border border-[var(--ab-border)] px-3 py-2 text-base sm:text-xs leading-relaxed text-[var(--ab-text)] placeholder:text-[var(--ab-muted)] focus:outline-none focus:border-[var(--ab-accent)]"
-          />
-
-          {Array.isArray(node.highlights) && node.highlights.length > 0 && (
-            <div className="space-y-1 text-xs text-[var(--ab-muted)]">
-              {node.highlights.slice(0, 3).map((hl, i) => (
-                <div key={i}>• {hl}</div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Touch-friendly Action Bar */}
-        <div
-          className="px-3 py-2 border-t border-[var(--ab-border)] flex flex-wrap items-center gap-1.5"
-          style={{ backgroundColor: 'var(--ab-surface-subtle)' }}
-        >
-          {primaryChat && (
-            <button
-              type="button"
-              onClick={() => onToggleDirectWire(node.id, 'node', node.title)}
-              className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
-                wired
-                  ? 'border-[var(--ab-accent)] text-[var(--ab-accent)] bg-[var(--ab-accent-soft)]'
-                  : 'border-[var(--ab-border)] text-[var(--ab-text)] bg-[var(--ab-surface)]'
-              }`}
-            >
-              {wired ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-              {wired ? 'Wired' : 'Wire'}
-            </button>
-          )}
-          {(node.kind === 'link' ||
-            node.kind === 'note' ||
-            node.kind === 'voice' ||
-            node.kind === 'file') && (
-            <button
-              type="button"
-              disabled={isMindmapping || node.content.trim().length < 15}
-              onClick={() => onNodeToMindmap(node)}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[var(--ab-border)] bg-[var(--ab-surface)] text-xs font-medium text-[var(--ab-text)] disabled:opacity-40 cursor-pointer inline-flex items-center gap-1.5"
-            >
-              {isMindmapping ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <GitBranch className="w-3.5 h-3.5" />
-              )}
-              Mindmap
-            </button>
-          )}
-          {node.kind === 'output' && (
-            <>
-              <button
-                type="button"
-                onClick={() => onSendToScriptStudio(node.title, node.content)}
-                className="min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[var(--ab-border)] bg-[var(--ab-surface)] text-xs font-medium text-[var(--ab-text)] inline-flex items-center gap-1"
-              >
-                <Film className="w-3.5 h-3.5" /> Script
-              </button>
-              <button
-                type="button"
-                onClick={() => onSendToCarouselStudio(node.title, node.content)}
-                className="min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[var(--ab-border)] bg-[var(--ab-surface)] text-xs font-medium text-[var(--ab-text)] inline-flex items-center gap-1"
-              >
-                <Layers className="w-3.5 h-3.5" /> Carousel
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenRepurposeWithText(node.title, node.content)}
-                className="min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[var(--ab-border)] bg-[var(--ab-surface)] text-xs font-medium text-[var(--ab-text)] inline-flex items-center gap-1"
-              >
-                <Repeat2 className="w-3.5 h-3.5" /> Repurpose
-              </button>
-            </>
-          )}
-          <div className="ml-auto flex items-center gap-1">
-            <button
-              type="button"
-              aria-label={`Save ${node.title} to Vault`}
-              onClick={() =>
-                onSaveToVault({
-                  title: node.title,
-                  content: node.content,
-                  kind:
-                    node.kind === 'link'
-                      ? 'video'
-                      : node.kind === 'output'
-                        ? 'script'
-                        : 'note',
-                  sourceUrl: node.sourceUrl,
-                  platform: node.platform,
-                })
-              }
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-[var(--ab-border)] bg-[var(--ab-surface)] text-[var(--ab-muted)] hover:text-[var(--ab-text)]"
-            >
-              <BookmarkPlus className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              aria-label={`Duplicate ${node.title}`}
-              onClick={() => onDuplicateNode(node.id)}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-[var(--ab-border)] bg-[var(--ab-surface)] text-[var(--ab-muted)] hover:text-[var(--ab-text)]"
-            >
-              <Copy className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              aria-label={`Delete ${node.title}`}
-              onClick={() => onDeleteNode(node.id)}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-[var(--ab-border)] bg-[var(--ab-surface)] text-[var(--ab-muted)] hover:text-red-400"
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
+            )}
+            {node.sourceUrl && (
+              <span className="truncate text-[#F59E0B]/90 min-w-0">{node.sourceUrl}</span>
+            )}
+            {!node.sourceUrl && node.fileName && (
+              <span className="truncate text-zinc-400 min-w-0">{node.fileName}</span>
+            )}
           </div>
-        </div>
+        )}
+
+        {/* Scannable 2-3 Line Body Excerpt */}
+        {trimmedContent ? (
+          <p className="line-clamp-3 text-xs sm:text-sm text-zinc-300 mt-1.5 break-words leading-relaxed">
+            {trimmedContent}
+          </p>
+        ) : (
+          <p className="text-xs text-zinc-500 italic mt-1.5">Tap to start writing...</p>
+        )}
+
+        {/* Compact Highlight Chips */}
+        {highlights.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mt-2">
+            {highlights.map((hl, idx) => (
+              <span
+                key={`${idx}-${hl}`}
+                className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] text-[11px] text-zinc-400 truncate max-w-[180px]"
+              >
+                {hl}
+              </span>
+            ))}
+          </div>
+        )}
       </article>
     );
   };
@@ -515,55 +537,7 @@ export const AiBoardMobileView: React.FC<AiBoardMobileViewProps> = ({
       />
 
       {mobileTab === 'chat' && (
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* 1-Tap Wired Context Strip */}
-          {primaryChat && (board.groups.length > 0 || sourceNodes.length > 0) && (
-            <div
-              className="shrink-0 px-3 py-2 border-b border-[var(--ab-border)] flex items-center gap-1.5 overflow-x-auto"
-              style={{ backgroundColor: 'var(--ab-surface-subtle)' }}
-            >
-              <span className="text-[11px] font-mono uppercase text-[var(--ab-muted)] shrink-0 mr-0.5">
-                Wire:
-              </span>
-              {board.groups.map((grp) => {
-                const wired = isSourceWiredToPrimary(grp.id, 'group');
-                return (
-                  <button
-                    key={grp.id}
-                    type="button"
-                    onClick={() => onToggleDirectWire(grp.id, 'group', grp.title)}
-                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer ${
-                      wired
-                        ? 'border-[var(--ab-accent)] text-[var(--ab-accent)] bg-[var(--ab-accent-soft)]'
-                        : 'border-[var(--ab-border)] text-[var(--ab-muted)] bg-[var(--ab-surface)]'
-                    }`}
-                  >
-                    {wired ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
-                    {grp.title}
-                  </button>
-                );
-              })}
-              {ungroupedNodes.map((n) => {
-                const wired = isSourceWiredToPrimary(n.id, 'node');
-                return (
-                  <button
-                    key={n.id}
-                    type="button"
-                    onClick={() => onToggleDirectWire(n.id, 'node', n.title)}
-                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer ${
-                      wired
-                        ? 'border-[var(--ab-accent)] text-[var(--ab-accent)] bg-[var(--ab-accent-soft)]'
-                        : 'border-[var(--ab-border)] text-[var(--ab-muted)] bg-[var(--ab-surface)]'
-                    }`}
-                  >
-                    {wired ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
-                    {n.title.slice(0, 22)}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#0B0D10]">
           {primaryChat ? (
             <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
               <AiBoardChatNode
@@ -582,6 +556,18 @@ export const AiBoardMobileView: React.FC<AiBoardMobileViewProps> = ({
                 onStartDrag={() => {}}
                 onStartResize={() => {}}
                 onCompleteWireToChat={() => {}}
+                onWireAllToChat={() => {
+                  board.groups.forEach((grp) => {
+                    if (!isSourceWiredToPrimary(grp.id, 'group')) {
+                      onToggleDirectWire(grp.id, 'group', grp.title);
+                    }
+                  });
+                  ungroupedNodes.forEach((n) => {
+                    if (!isSourceWiredToPrimary(n.id, 'node')) {
+                      onToggleDirectWire(n.id, 'node', n.title);
+                    }
+                  });
+                }}
                 onUpdateNode={onUpdateNode}
                 onDeleteNode={onDeleteNode}
                 onForkChat={onForkChat}
@@ -599,9 +585,9 @@ export const AiBoardMobileView: React.FC<AiBoardMobileViewProps> = ({
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-3">
               <MessageSquare className="w-8 h-8 text-[var(--ab-accent)]" />
-              <div className="text-base font-semibold">No AI Chat on this board yet</div>
+              <div className="text-base font-semibold">No AI Agent on this board yet</div>
               <p className="text-xs text-[var(--ab-muted)] max-w-xs">
-                Add an AI Chat node wired into {activeBrand.name} Voice DNA and your board sources.
+                Add an AI Agent node wired into {activeBrand.name} Voice DNA and your board sources.
               </p>
               <button
                 type="button"
@@ -610,7 +596,7 @@ export const AiBoardMobileView: React.FC<AiBoardMobileViewProps> = ({
                 style={{ backgroundColor: 'var(--ab-accent)' }}
               >
                 <MessageSquarePlus className="w-4 h-4" />
-                Add {activeBrand.name} AI Chat
+                Add {activeBrand.name} AI Agent
               </button>
             </div>
           )}
@@ -618,161 +604,488 @@ export const AiBoardMobileView: React.FC<AiBoardMobileViewProps> = ({
       )}
 
       {mobileTab === 'sources' && (
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-4">
-            {isIngestingMedia && (
-              <div
-                className="rounded-xl border border-[var(--ab-accent)] px-3.5 py-2.5 flex items-center gap-2 text-xs font-medium"
-                style={{ backgroundColor: 'var(--ab-accent-soft)', color: 'var(--ab-text)' }}
+        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-[#0B0D10]">
+          {/* Slim Filter Strip + Expand/Collapse All */}
+          <div className="shrink-0 px-3 pt-2.5 pb-1.5 border-b border-white/[0.06] bg-[#0B0D10]/95 flex items-center gap-2">
+            <div
+              data-testid="sources-filter-strip"
+              className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] pb-0.5"
+            >
+              {SOURCE_FILTER_OPTIONS.map((option) => {
+                const isActive = sourceFilter === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    data-testid={`sources-filter-pill-${option.id}`}
+                    onClick={() => setSourceFilter(option.id)}
+                    className={`min-h-[30px] px-2.5 py-1 rounded-full text-[11px] font-semibold border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      isActive
+                        ? 'bg-[#F59E0B]/15 text-[#F59E0B] border-[#F59E0B]/40'
+                        : 'bg-[#111419] text-zinc-400 border-white/[0.08] hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {visibleGroupBuckets.length > 0 && (
+              <button
+                type="button"
+                data-testid="sources-collapse-all-btn"
+                onClick={handleToggleAllGroups}
+                className="min-h-[30px] px-2.5 py-1 rounded-lg border border-white/[0.08] bg-[#111419] text-[11px] font-medium text-zinc-300 hover:text-[#F8FAFC] whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Loader2 className="w-4 h-4 animate-spin text-[var(--ab-accent)] shrink-0" />
-                Gemini is analyzing your uploaded file (PDF, audio, or image)...
+                {areAllGroupsCollapsed ? 'Expand All' : 'Collapse All'}
+              </button>
+            )}
+          </div>
+
+          {/* Scrollable Sources List */}
+          <div
+            className={`flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-3 pt-3 space-y-3 ${
+              areBoardToolsHidden
+                ? 'pb-[calc(76px+env(safe-area-inset-bottom))]'
+                : 'pb-[calc(112px+env(safe-area-inset-bottom))]'
+            }`}
+            style={{ WebkitOverflowScrolling: 'touch' }}
+          >
+            {isIngestingMedia && (
+              <div className="rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3.5 py-2.5 flex items-center gap-2 text-xs font-medium text-[#F8FAFC]">
+                <Loader2 className="w-4 h-4 animate-spin text-[#F59E0B] shrink-0" />
+                Analyzing your uploaded file (PDF, audio, or image)...
               </div>
             )}
 
-            {/* Groups + Member Cards */}
-            {groupBuckets.map(({ group, members }) => {
+            {/* Collapsible Group Accordions */}
+            {visibleGroupBuckets.map(({ group, filteredMembers }) => {
               const wired = isSourceWiredToPrimary(group.id, 'group');
+              const isCollapsed = Boolean(collapsedGroupIds[group.id]);
+
               return (
                 <section
                   key={group.id}
-                  className="rounded-2xl border-2 border-dashed p-3 space-y-3"
-                  style={{
-                    borderColor: `${group.accentColor}70`,
-                    backgroundColor: `${group.accentColor}0A`,
-                  }}
+                  data-testid={`sources-group-accordion-${group.id}`}
+                  className="rounded-xl border border-white/[0.08] bg-[#111419] overflow-hidden"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <input
-                        aria-label="Group title"
-                        value={group.title}
-                        onChange={(e) => onUpdateGroupTitle(group.id, e.target.value)}
-                        className="bg-transparent text-base sm:text-sm font-bold text-[var(--ab-text)] focus:outline-none w-full"
+                  {/* Tidy Single-Row Accordion Header */}
+                  <div className="px-3 py-2.5 flex items-center justify-between gap-2 min-w-0">
+                    <button
+                      type="button"
+                      aria-expanded={!isCollapsed}
+                      data-testid={`sources-group-toggle-${group.id}`}
+                      onClick={() => toggleGroupCollapsed(group.id)}
+                      className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <ChevronDown
+                        className={`w-4 h-4 text-zinc-400 shrink-0 transition-transform duration-150 ${
+                          isCollapsed ? '-rotate-90' : 'rotate-0'
+                        }`}
                       />
-                      <div className="text-[11px] font-mono text-[var(--ab-muted)]">
-                        {members.length} card{members.length === 1 ? '' : 's'} ·{' '}
-                        {wired ? 'Wired to Chat' : 'Not wired'}
-                      </div>
-                    </div>
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: group.accentColor }}
+                      />
+                      <span className="text-sm font-semibold text-[#F8FAFC] truncate min-w-0">
+                        {group.title}
+                      </span>
+                      <span className="text-[11px] font-mono text-zinc-400 shrink-0 tabular-nums">
+                        {filteredMembers.length} {filteredMembers.length === 1 ? 'card' : 'cards'}
+                      </span>
+                    </button>
+
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {onAddNoteToGroup && (
-                        <button
-                          type="button"
-                          onClick={() => onAddNoteToGroup(group.id)}
-                          className="min-h-[40px] px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-[var(--ab-border)] bg-[var(--ab-surface)] text-[var(--ab-text)] inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5 text-[#D6A662]" /> Note
-                        </button>
-                      )}
                       {primaryChat && (
                         <button
                           type="button"
-                          onClick={() => onToggleDirectWire(group.id, 'group', group.title)}
-                          className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleDirectWire(group.id, 'group', group.title);
+                          }}
+                          className={`min-h-[30px] px-2.5 py-0.5 rounded-full text-[11px] font-semibold border cursor-pointer whitespace-nowrap transition-colors ${
                             wired
-                              ? 'border-[var(--ab-accent)] text-[var(--ab-accent)] bg-[var(--ab-accent-soft)]'
-                              : 'border-[var(--ab-border)] text-[var(--ab-text)] bg-[var(--ab-surface)]'
+                              ? 'border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#F59E0B]'
+                              : 'border-white/[0.08] bg-[#0B0D10] text-zinc-400 hover:text-[#F8FAFC]'
                           }`}
                         >
                           {wired ? 'Wired' : '+ Wire'}
                         </button>
                       )}
+                      {onAddNoteToGroup && (
+                        <button
+                          type="button"
+                          aria-label={`Add note to ${group.title}`}
+                          data-testid={`sources-group-add-note-${group.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleQuickAddNoteInGroup(group.id);
+                          }}
+                          className="min-w-[30px] min-h-[30px] rounded-lg border border-white/[0.08] bg-[#0B0D10] text-zinc-300 hover:text-[#F59E0B] inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-label={`Delete group ${group.title}`}
-                        onClick={() => onDeleteGroup(group.id)}
-                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-[var(--ab-border)] bg-[var(--ab-surface)] text-[var(--ab-muted)] hover:text-red-400"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteGroup(group.id);
+                        }}
+                        className="min-w-[30px] min-h-[30px] rounded-lg border border-white/[0.08] bg-[#0B0D10] text-zinc-500 hover:text-red-400 inline-flex items-center justify-center cursor-pointer"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
 
-                  {members.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] p-3 flex flex-col items-center text-center gap-2">
-                      {onAddNoteToGroup && (
-                        <button
-                          type="button"
-                          onClick={() => onAddNoteToGroup(group.id)}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D6A662]/45 bg-[#D6A662]/10 text-xs font-medium text-[#E9EEF2] inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5 text-[#D6A662]" /> Add Note
-                        </button>
+                  {/* Accordion Body */}
+                  {!isCollapsed && (
+                    <div className="px-2.5 pb-2.5 pt-2 space-y-2 border-t border-white/[0.06]">
+                      {filteredMembers.length === 0 ? (
+                        <div className="rounded-xl border border-white/[0.06] bg-[#0B0D10]/70 p-3 flex flex-col items-center text-center gap-2">
+                          {onAddNoteToGroup && (
+                            <button
+                              type="button"
+                              onClick={() => handleQuickAddNoteInGroup(group.id)}
+                              className="min-h-[34px] px-3 py-1 rounded-lg border border-[#F59E0B]/35 bg-[#F59E0B]/10 text-xs font-medium text-[#F59E0B] inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" /> Add Note
+                            </button>
+                          )}
+                          <span className="text-[11px] text-zinc-500">
+                            Or add a link, voice clip, or media card below.
+                          </span>
+                        </div>
+                      ) : (
+                        filteredMembers.map(renderSourceCard)
                       )}
-                      <span className="text-[11px] text-[var(--ab-muted)]">
-                        Or add a link, voice spark, or media card below.
-                      </span>
                     </div>
-                  ) : (
-                    <div className="space-y-3">{members.map(renderSourceCard)}</div>
                   )}
                 </section>
               );
             })}
 
             {/* Ungrouped & Output Cards */}
-            {ungroupedNodes.length > 0 && (
-              <section className="space-y-3">
-                <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--ab-muted)] px-1">
-                  Board Cards & Outputs ({ungroupedNodes.length})
+            {filteredUngroupedNodes.length > 0 && (
+              <section className="rounded-xl border border-white/[0.08] bg-[#111419]/60 p-2.5 space-y-2">
+                <div className="px-1 text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+                  Board Cards & Outputs ({filteredUngroupedNodes.length})
                 </div>
-                {ungroupedNodes.map(renderSourceCard)}
+                {filteredUngroupedNodes.map(renderSourceCard)}
               </section>
             )}
 
-            {sourceNodes.length === 0 && board.groups.length === 0 && (
-              <div className="rounded-2xl border border-dashed border-[var(--ab-border)] p-6 text-center text-xs text-[var(--ab-muted)]">
-                Add a video link, voice brainstorm, note, or PDF/image below to feed {activeBrand.name} AI Chat.
+            {/* Empty states */}
+            {sourceFilter !== 'all' &&
+              visibleGroupBuckets.length === 0 &&
+              filteredUngroupedNodes.length === 0 && (
+                <div
+                  data-testid="sources-filter-empty-state"
+                  className="rounded-xl border border-white/[0.08] bg-[#111419] p-6 text-center space-y-3"
+                >
+                  <div className="text-xs text-zinc-400">
+                    No sources match the selected filter yet.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSourceFilter('all')}
+                    className="min-h-[34px] px-3.5 py-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/15 text-xs font-semibold text-[#F59E0B] cursor-pointer"
+                  >
+                    Show All Sources
+                  </button>
+                </div>
+              )}
+
+            {sourceFilter === 'all' && sourceNodes.length === 0 && board.groups.length === 0 && (
+              <div className="rounded-xl border border-white/[0.08] bg-[#111419] p-6 text-center text-xs text-zinc-400">
+                Add a video link, voice brainstorm, note, or PDF/image below to feed{' '}
+                {activeBrand.name} AI Agent.
               </div>
             )}
           </div>
 
-          {/* Thumb-Zone Mobile Quick-Add Bar */}
-          <div
-            data-testid="ai-board-mobile-add-bar"
-            className="shrink-0 px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-[var(--ab-border)] flex items-center gap-1.5 overflow-x-auto"
-            style={{ backgroundColor: 'var(--ab-surface)' }}
-          >
-            <button
-              type="button"
-              onClick={onAddLink}
-              className="min-h-[44px] px-3 py-2 rounded-xl border border-[var(--ab-border)] bg-[var(--ab-surface-elevated)] text-xs font-semibold text-[var(--ab-text)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Link2 className="w-4 h-4 text-[var(--ab-accent)]" /> Link
-            </button>
-            <button
-              type="button"
-              onClick={onAddVoice}
-              className="min-h-[44px] px-3 py-2 rounded-xl border border-[var(--ab-border)] bg-[var(--ab-surface-elevated)] text-xs font-semibold text-[var(--ab-text)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Mic className="w-4 h-4 text-teal-400" /> Voice
-            </button>
-            <button
-              type="button"
-              data-testid="ai-board-mobile-add-note-btn"
-              onClick={onAddNote}
-              className="min-h-[44px] px-3 py-2 rounded-xl border border-[var(--ab-border)] bg-[var(--ab-surface-elevated)] text-xs font-semibold text-[var(--ab-text)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <StickyNote className="w-4 h-4 text-purple-400" /> Note
-            </button>
-            <button
-              type="button"
-              onClick={onAddMedia}
-              className="min-h-[44px] px-3 py-2 rounded-xl border border-[var(--ab-border)] bg-[var(--ab-surface-elevated)] text-xs font-semibold text-[var(--ab-text)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Upload className="w-4 h-4 text-emerald-400" /> PDF/Media
-            </button>
-            <button
-              type="button"
-              onClick={onAddGroup}
-              className="min-h-[44px] px-3 py-2 rounded-xl border border-[var(--ab-border)] bg-[var(--ab-surface-elevated)] text-xs font-semibold text-[var(--ab-text)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <FolderPlus className="w-4 h-4 text-amber-400" /> Group
-            </button>
-          </div>
+          {/* Thumb-Zone Mobile Quick-Add Bar (clamped & collapsible) */}
+          {!areBoardToolsHidden ? (
+            <div className="shrink-0 px-3 pt-1 pb-[max(0.625rem,env(safe-area-inset-bottom))] bg-[#0B0D10]/90">
+              <div
+                data-testid="ai-board-mobile-add-bar"
+                className="w-full max-w-full px-2 py-1.5 rounded-2xl border border-white/[0.08] bg-[#111419]/95 backdrop-blur-md shadow-xl flex items-center gap-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+              >
+                <button
+                  type="button"
+                  onClick={onAddLink}
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-white/[0.08] bg-[#0B0D10] text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5 text-[var(--ab-accent)]" /> Link
+                </button>
+                <button
+                  type="button"
+                  onClick={onAddVoice}
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-white/[0.08] bg-[#0B0D10] text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Mic className="w-3.5 h-3.5 text-teal-400" /> Voice
+                </button>
+                <button
+                  type="button"
+                  data-testid="ai-board-mobile-add-note-btn"
+                  onClick={handleBottomAddNote}
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-white/[0.08] bg-[#0B0D10] text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <StickyNote className="w-3.5 h-3.5 text-purple-400" /> Note
+                </button>
+                <button
+                  type="button"
+                  onClick={onAddMedia}
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-white/[0.08] bg-[#0B0D10] text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-emerald-400" /> PDF/Media
+                </button>
+                <button
+                  type="button"
+                  onClick={onAddGroup}
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-white/[0.08] bg-[#0B0D10] text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <FolderPlus className="w-3.5 h-3.5 text-amber-400" /> Group
+                </button>
+                {onToggleBoardToolsHidden && (
+                  <button
+                    type="button"
+                    data-testid="sources-toolbar-collapse-btn"
+                    onClick={onToggleBoardToolsHidden}
+                    aria-label="Hide sources dock"
+                    title="Hide tools"
+                    className="min-w-[32px] min-h-[32px] ml-auto rounded-lg border border-white/[0.08] bg-[#0B0D10] text-[#8D99A6] hover:text-[#F8FAFC] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            onToggleBoardToolsHidden && (
+              <button
+                type="button"
+                data-testid="sources-tools-restore-pill"
+                onClick={onToggleBoardToolsHidden}
+                aria-label="Show sources tools"
+                className="absolute bottom-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 border border-[#F59E0B]/35 bg-[#111419]/95 backdrop-blur-md text-xs font-medium text-[#F8FAFC] shadow-xl active:scale-95 transition-all cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#F59E0B]" />
+                <span>Tools</span>
+              </button>
+            )
+          )}
         </div>
       )}
+
+      {/* Portaled Overflow Card Action Sheet */}
+      {actionSheetNode &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-testid="source-card-action-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Actions for ${actionSheetNode.title || 'card'}`}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setActionSheetNodeId(null);
+            }}
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          >
+            <div className="w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl border border-white/[0.1] bg-[#111419] p-3 pb-[calc(16px+env(safe-area-inset-bottom))] sm:pb-3 space-y-1.5 shadow-2xl">
+              <div className="px-2 py-1.5 flex items-center justify-between gap-2 border-b border-white/[0.06] mb-1">
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[#F8FAFC] truncate">
+                    {actionSheetNode.title || 'Untitled Card'}
+                  </div>
+                  <div className="text-[10px] font-mono uppercase text-zinc-400">
+                    {formatSourceTypeBadge(actionSheetNode)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close action menu"
+                  onClick={() => setActionSheetNodeId(null)}
+                  className="min-w-[32px] min-h-[32px] rounded-lg text-zinc-400 hover:text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => openFocusEditor(actionSheetNode.id, false)}
+                className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-sm font-medium text-[#F8FAFC] hover:bg-white/[0.06] flex items-center gap-2.5 cursor-pointer"
+              >
+                <FileEdit className="w-4 h-4 text-[#F59E0B]" />
+                Edit in Focus
+              </button>
+
+              {primaryChat && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleDirectWire(actionSheetNode.id, 'node', actionSheetNode.title);
+                    setActionSheetNodeId(null);
+                  }}
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-sm font-medium text-[#F8FAFC] hover:bg-white/[0.06] flex items-center gap-2.5 cursor-pointer"
+                >
+                  {isSourceWiredToPrimary(actionSheetNode.id, 'node') ? (
+                    <>
+                      <Check className="w-4 h-4 text-[#F59E0B]" />
+                      Unwire from AI Agent
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-4 h-4 text-[#F59E0B]" />
+                      Wire to AI Agent
+                    </>
+                  )}
+                </button>
+              )}
+
+              {canCreateMindmapFromNode(actionSheetNode) && (
+                <button
+                  type="button"
+                  disabled={
+                    mindmapLoadingId === actionSheetNode.id ||
+                    actionSheetNode.content.trim().length < 15
+                  }
+                  onClick={() => {
+                    onNodeToMindmap(actionSheetNode);
+                    setActionSheetNodeId(null);
+                  }}
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-sm font-medium text-[#F8FAFC] hover:bg-white/[0.06] disabled:opacity-40 flex items-center gap-2.5 cursor-pointer"
+                >
+                  {mindmapLoadingId === actionSheetNode.id ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-[#F59E0B]" />
+                  ) : (
+                    <GitBranch className="w-4 h-4 text-zinc-400" />
+                  )}
+                  Mindmap
+                </button>
+              )}
+
+              {actionSheetNode.kind === 'output' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSendToScriptStudio(actionSheetNode.title, actionSheetNode.content);
+                      setActionSheetNodeId(null);
+                    }}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-sm font-medium text-[#F8FAFC] hover:bg-white/[0.06] flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Film className="w-4 h-4 text-zinc-400" />
+                    Send to Script
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSendToCarouselStudio(actionSheetNode.title, actionSheetNode.content);
+                      setActionSheetNodeId(null);
+                    }}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-sm font-medium text-[#F8FAFC] hover:bg-white/[0.06] flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Layers className="w-4 h-4 text-zinc-400" />
+                    Send to Carousel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenRepurposeWithText(actionSheetNode.title, actionSheetNode.content);
+                      setActionSheetNodeId(null);
+                    }}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-sm font-medium text-[#F8FAFC] hover:bg-white/[0.06] flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Repeat2 className="w-4 h-4 text-zinc-400" />
+                    Repurpose
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  onSaveToVault({
+                    title: actionSheetNode.title,
+                    content: actionSheetNode.content,
+                    kind:
+                      actionSheetNode.kind === 'link'
+                        ? 'video'
+                        : actionSheetNode.kind === 'output'
+                          ? 'script'
+                          : 'note',
+                    sourceUrl: actionSheetNode.sourceUrl,
+                    platform: actionSheetNode.platform,
+                  });
+                  setActionSheetNodeId(null);
+                }}
+                className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-sm font-medium text-[#F8FAFC] hover:bg-white/[0.06] flex items-center gap-2.5 cursor-pointer"
+              >
+                <BookmarkPlus className="w-4 h-4 text-zinc-400" />
+                Save to Vault
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onDuplicateNode(actionSheetNode.id);
+                  setActionSheetNodeId(null);
+                }}
+                className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-sm font-medium text-[#F8FAFC] hover:bg-white/[0.06] flex items-center gap-2.5 cursor-pointer"
+              >
+                <Copy className="w-4 h-4 text-zinc-400" />
+                Duplicate
+              </button>
+
+              <div className="my-1 border-t border-white/[0.08]" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteNode(actionSheetNode.id);
+                  setActionSheetNodeId(null);
+                }}
+                className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-sm font-medium text-red-400 hover:bg-red-500/10 flex items-center gap-2.5 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                Delete Card
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Spacious Full-Screen Mobile Focus Editor */}
+      <SourceCardFocusEditor
+        node={focusedNode}
+        groupTitle={focusedNode ? groupTitleByNodeId[focusedNode.id] || null : null}
+        hasPrimaryChat={Boolean(primaryChat)}
+        isWired={focusedNode ? isSourceWiredToPrimary(focusedNode.id, 'node') : false}
+        isRecording={focusedNode ? recordingNodeId === focusedNode.id : false}
+        recordingSeconds={recordingSeconds}
+        isTranscribing={focusedNode ? transcribingNodeId === focusedNode.id : false}
+        isMindmapping={focusedNode ? mindmapLoadingId === focusedNode.id : false}
+        autoFocusContent={Boolean(focusedNode && autoFocusNodeId === focusedNode.id)}
+        onClose={() => {
+          setFocusedNodeId(null);
+          setAutoFocusNodeId(null);
+        }}
+        onUpdateNode={onUpdateNode}
+        onToggleDirectWire={onToggleDirectWire}
+        onToggleVoiceRecord={onToggleVoiceRecord}
+        onNodeToMindmap={onNodeToMindmap}
+        onSaveToVault={onSaveToVault}
+        onDuplicateNode={onDuplicateNode}
+        onDeleteNode={onDeleteNode}
+        onSendToScriptStudio={onSendToScriptStudio}
+        onSendToCarouselStudio={onSendToCarouselStudio}
+        onOpenRepurposeWithText={onOpenRepurposeWithText}
+      />
     </div>
   );
 };

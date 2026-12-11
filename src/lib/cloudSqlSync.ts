@@ -61,6 +61,14 @@ import {
   sanitizeCreatorMemoryStore,
   type CreatorMemoryStore,
 } from '../utils/creatorMemoryUtils';
+import {
+  normalizeSyncSnapshot,
+  safeGetSnapshotCollection,
+  SYNC_COLLECTION_KEYS,
+  type CloudSnapshot,
+} from '../utils/syncMergeUtils';
+
+export { normalizeSyncSnapshot, safeGetSnapshotCollection, SYNC_COLLECTION_KEYS, type CloudSnapshot };
 
 export interface WorkspaceCloudState {
   productionSettings: ProductionSettings;
@@ -132,11 +140,13 @@ async function cloudSqlFetch<T>(
   options?: {
     method?: 'GET' | 'PUT' | 'POST' | 'DELETE';
     body?: unknown;
+    signal?: AbortSignal;
   }
 ): Promise<T> {
   const token = await getAuthToken();
   const res = await fetch(path, {
     method: options?.method || 'GET',
+    signal: options?.signal,
     headers: {
       Authorization: `Bearer ${token}`,
       'X-Studio-Client-Id': STUDIO_CLIENT_ID,
@@ -602,37 +612,9 @@ export interface StudioCloudCallbacks {
   onError: (err: Error) => void;
 }
 
-interface BootstrapSnapshotResponse {
-  ok: boolean;
-  collections: Record<string, Array<Record<string, unknown>>>;
-  settings: Record<string, unknown> | null;
-  userProfile?: CreatorProfile | null;
-  carouselPhotos: CarouselPhotoCloudRecord[];
-  totalRecords: number;
-}
+type BootstrapSnapshotResponse = CloudSnapshot;
 
-const STUDIO_COLLECTIONS_TO_SYNC = [
-  'scripts',
-  'styles',
-  'brainstorms',
-  'chats',
-  'tracks',
-  'analyses',
-  'notes',
-  'calendarTasks',
-  'carousels',
-  'carouselBlueprints',
-  'carouselStyleRefs',
-  'sprints',
-  'scriptLearnings',
-  'productionBoards',
-  'sceneLocations',
-  'scenePlans',
-  'brandProfiles',
-  'aiBoards',
-  'vaultItems',
-  'instagramReels',
-] as const;
+const STUDIO_COLLECTIONS_TO_SYNC = SYNC_COLLECTION_KEYS;
 
 function normalizeWorkspaceSettings(
   data: Record<string, unknown> | null
@@ -719,43 +701,25 @@ export function subscribeToUserCloudData(
   uid: string,
   callbacks: StudioCloudCallbacks
 ): () => void {
+  const cleanUid = typeof uid === 'string' ? uid.trim() : '';
+  if (!cleanUid) {
+    return () => {};
+  }
+
   let closed = false;
   let ws: WebSocket | null = null;
   let reconnectTimer: number | null = null;
   let pingTimer: number | null = null;
+  let activeAbortController: AbortController | null = null;
   let reconnectAttempt = 0;
 
-  let currentSnapshot: BootstrapSnapshotResponse = {
-    ok: true,
-    collections: {
-      scripts: [],
-      styles: [],
-      brainstorms: [],
-      chats: [],
-      tracks: [],
-      analyses: [],
-      notes: [],
-      calendarTasks: [],
-      carousels: [],
-      carouselBlueprints: [],
-      carouselStyleRefs: [],
-      sprints: [],
-      scriptLearnings: [],
-      productionBoards: [],
-      sceneLocations: [],
-      scenePlans: [],
-      brandProfiles: [],
-      aiBoards: [],
-      vaultItems: [],
-      instagramReels: [],
-    },
-    settings: null,
-    carouselPhotos: [],
-    totalRecords: 0,
-  };
+  let currentSnapshot: BootstrapSnapshotResponse = normalizeSyncSnapshot(null);
 
   const emitCollection = (col: string) => {
-    const rawList = currentSnapshot.collections[col] || [];
+    if (closed) return;
+    currentSnapshot = normalizeSyncSnapshot(currentSnapshot);
+    const colEntries = currentSnapshot.collections?.[col];
+    const rawList = Array.isArray(colEntries) ? colEntries : [];
     switch (col) {
       case 'scripts':
         callbacks.onScripts(rawList as unknown as ScriptBlueprint[]);
@@ -826,23 +790,44 @@ export function subscribeToUserCloudData(
     }
   };
 
-  const emitAll = (snap: BootstrapSnapshotResponse) => {
-    currentSnapshot = snap;
+  const emitAll = (rawSnap: unknown) => {
+    if (closed) return;
+    const safeSnap = normalizeSyncSnapshot(rawSnap);
+    currentSnapshot = safeSnap;
     for (const col of STUDIO_COLLECTIONS_TO_SYNC) {
       emitCollection(col);
     }
-    callbacks.onWorkspaceSettings(normalizeWorkspaceSettings(snap.settings));
+    callbacks.onWorkspaceSettings(normalizeWorkspaceSettings(safeSnap.settings));
     callbacks.onCreatorProfile?.(
-      snap.userProfile ? sanitizeCreatorProfilePayload(snap.userProfile) : null
+      safeSnap.userProfile
+        ? sanitizeCreatorProfilePayload(safeSnap.userProfile as unknown as CreatorProfile)
+        : null
     );
-    callbacks.onCarouselPhotos?.(snap.carouselPhotos || []);
+    callbacks.onCarouselPhotos?.(
+      (Array.isArray(safeSnap.carouselPhotos)
+        ? safeSnap.carouselPhotos
+        : []) as unknown as CarouselPhotoCloudRecord[]
+    );
   };
 
   const fetchBootstrap = async () => {
     if (closed) return;
-    const snap = await cloudSqlFetch<BootstrapSnapshotResponse>('/api/studio-sync/bootstrap');
-    if (!closed) {
-      emitAll(snap);
+    if (activeAbortController) {
+      activeAbortController.abort();
+    }
+    const controller = new AbortController();
+    activeAbortController = controller;
+    try {
+      const snap = await cloudSqlFetch<unknown>('/api/studio-sync/bootstrap', {
+        signal: controller.signal,
+      });
+      if (!closed && !controller.signal.aborted) {
+        emitAll(snap ?? null);
+      }
+    } finally {
+      if (activeAbortController === controller) {
+        activeAbortController = null;
+      }
     }
   };
 
@@ -871,6 +856,10 @@ export function subscribeToUserCloudData(
       ws = socket;
 
       socket.onopen = () => {
+        if (closed) {
+          socket.close();
+          return;
+        }
         reconnectAttempt = 0;
         socket.send(JSON.stringify({ type: 'auth', token }));
         if (pingTimer !== null) window.clearInterval(pingTimer);
@@ -897,15 +886,26 @@ export function subscribeToUserCloudData(
             void fetchBootstrap().catch(() => {});
             return;
           }
-          if (msg.type === 'profile:upsert' && msg.profile) {
+          currentSnapshot = normalizeSyncSnapshot(currentSnapshot);
+          if (msg.type === 'profile:upsert' && msg.profile && typeof msg.profile === 'object') {
             const sanitized = sanitizeCreatorProfilePayload(msg.profile);
-            currentSnapshot.userProfile = sanitized;
+            currentSnapshot.userProfile = sanitized as unknown as Record<string, unknown>;
             callbacks.onCreatorProfile?.(sanitized);
             return;
           }
-          if (msg.type === 'record:upsert' && msg.collection && msg.recordId && msg.payload) {
-            const list = currentSnapshot.collections[msg.collection] || [];
-            const idx = list.findIndex((item) => String(item.id || '') === msg.recordId);
+          if (
+            msg.type === 'record:upsert' &&
+            msg.collection &&
+            msg.collection !== '__proto__' &&
+            msg.collection !== 'constructor' &&
+            msg.collection !== 'prototype' &&
+            msg.recordId &&
+            msg.payload &&
+            typeof msg.payload === 'object'
+          ) {
+            const existingList = currentSnapshot.collections?.[msg.collection];
+            const list = Array.isArray(existingList) ? existingList : [];
+            const idx = list.findIndex((item) => String(item?.id || '') === msg.recordId);
             const nextList =
               idx >= 0
                 ? list.map((item, i) => (i === idx ? msg.payload! : item))
@@ -914,35 +914,47 @@ export function subscribeToUserCloudData(
             emitCollection(msg.collection);
             return;
           }
-          if (msg.type === 'record:delete' && msg.collection && msg.recordId) {
-            const list = currentSnapshot.collections[msg.collection] || [];
+          if (
+            msg.type === 'record:delete' &&
+            msg.collection &&
+            msg.collection !== '__proto__' &&
+            msg.collection !== 'constructor' &&
+            msg.collection !== 'prototype' &&
+            msg.recordId
+          ) {
+            const existingList = currentSnapshot.collections?.[msg.collection];
+            const list = Array.isArray(existingList) ? existingList : [];
             currentSnapshot.collections[msg.collection] = list.filter(
-              (item) => String(item.id || '') !== msg.recordId
+              (item) => String(item?.id || '') !== msg.recordId
             );
             emitCollection(msg.collection);
             return;
           }
-          if (msg.type === 'settings:upsert' && msg.payload) {
+          if (msg.type === 'settings:upsert' && msg.payload && typeof msg.payload === 'object') {
             currentSnapshot.settings = msg.payload;
             callbacks.onWorkspaceSettings(normalizeWorkspaceSettings(msg.payload));
             return;
           }
-          if (msg.type === 'media:upsert' && msg.media) {
-            const idx = currentSnapshot.carouselPhotos.findIndex(
-              (p) => p.photoId === msg.media!.photoId
-            );
-            currentSnapshot.carouselPhotos =
+          if (msg.type === 'media:upsert' && msg.media && typeof msg.media === 'object') {
+            const photos = (Array.isArray(currentSnapshot.carouselPhotos)
+              ? currentSnapshot.carouselPhotos
+              : []) as unknown as CarouselPhotoCloudRecord[];
+            const idx = photos.findIndex((p) => p?.photoId === msg.media!.photoId);
+            const nextPhotos =
               idx >= 0
-                ? currentSnapshot.carouselPhotos.map((p, i) => (i === idx ? msg.media! : p))
-                : [msg.media, ...currentSnapshot.carouselPhotos];
-            callbacks.onCarouselPhotos?.(currentSnapshot.carouselPhotos);
+                ? photos.map((p, i) => (i === idx ? msg.media! : p))
+                : [msg.media, ...photos];
+            currentSnapshot.carouselPhotos = nextPhotos as unknown as Array<Record<string, unknown>>;
+            callbacks.onCarouselPhotos?.(nextPhotos);
             return;
           }
           if (msg.type === 'media:delete' && msg.mediaId) {
-            currentSnapshot.carouselPhotos = currentSnapshot.carouselPhotos.filter(
-              (p) => p.photoId !== msg.mediaId
-            );
-            callbacks.onCarouselPhotos?.(currentSnapshot.carouselPhotos);
+            const photos = (Array.isArray(currentSnapshot.carouselPhotos)
+              ? currentSnapshot.carouselPhotos
+              : []) as unknown as CarouselPhotoCloudRecord[];
+            const nextPhotos = photos.filter((p) => p?.photoId !== msg.mediaId);
+            currentSnapshot.carouselPhotos = nextPhotos as unknown as Array<Record<string, unknown>>;
+            callbacks.onCarouselPhotos?.(nextPhotos);
           }
         } catch {
           // ignore malformed sync message
@@ -979,7 +991,8 @@ export function subscribeToUserCloudData(
   void fetchBootstrap()
     .then(() => connectWebSocket())
     .catch((err) => {
-      if (!closed) {
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      if (!closed && !isAbort) {
         callbacks.onError(
           err instanceof Error ? err : new Error('Failed to connect to studio cloud sync.')
         );
@@ -988,6 +1001,10 @@ export function subscribeToUserCloudData(
 
   return () => {
     closed = true;
+    if (activeAbortController) {
+      activeAbortController.abort();
+      activeAbortController = null;
+    }
     clearTimers();
     if (ws) {
       try {

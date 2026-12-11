@@ -8,13 +8,15 @@ import {
   Layers,
   Loader2,
   Plus,
-  Search,
+  RotateCcw,
   Send,
   Sparkles,
   Trash2,
   Wand2,
   X,
 } from 'lucide-react';
+import { VaultControlBar } from './vault/VaultControlBar';
+import { countHookBankFilters } from '../utils/vaultFilterUtils';
 import {
   VAULT_HOOK_BANK,
   VAULT_HOOK_CATEGORIES,
@@ -185,6 +187,23 @@ export const VaultHookBankView: React.FC<VaultHookBankViewProps> = ({
     }
     return counts;
   }, [allHooks]);
+
+  const activeFilterCount = useMemo(
+    () =>
+      countHookBankFilters({
+        selectedCategory,
+        selectedFormat,
+        onlySavedOrCustom,
+      }),
+    [selectedCategory, selectedFormat, onlySavedOrCustom],
+  );
+
+  const handleResetFilters = useCallback(() => {
+    setSelectedCategory('All');
+    setSelectedFormat('All');
+    setOnlySavedOrCustom(false);
+    setSearchQuery('');
+  }, []);
 
   const handleToggleSaveHook = useCallback(
     (hookId: string) => {
@@ -410,206 +429,183 @@ export const VaultHookBankView: React.FC<VaultHookBankViewProps> = ({
 
   return (
     <div
-      className="space-y-5"
+      className="space-y-4 min-w-0 max-w-full overflow-x-hidden"
       data-testid="vault-hook-bank-view"
     >
-      {/* Top Luxury Monochrome Header & Controls */}
-      <div className="rounded-2xl border border-white/[0.08] bg-[#121417] p-5 sm:p-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-[#D6A662]/30 bg-[#D6A662]/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-widest text-[#D6A662]">
-                210+ Structural Archetypes
-              </span>
-              <span className="font-mono text-[11px] text-zinc-500">
-                10 Categories · Format-Adaptive · Voice DNA Ready
-              </span>
-            </div>
-            <h2 className="mt-2 text-lg font-semibold tracking-tight text-zinc-100 sm:text-xl">
-              Vault Hook Bank & Subject Adaptation Engine
-            </h2>
-            <p className="mt-1 max-w-3xl text-xs leading-relaxed text-zinc-400">
-              Search 210 proven fill-in-the-blank hook frameworks across 10 psychological triggers.
-              Select up to 5 templates and click <span className="text-zinc-200 font-medium">Adapt</span> to rewrite every{' '}
-              <span className="font-mono text-[#D6A662]">[BRACKETED]</span> variable into ready-to-shoot lines for your subject, production format, and Voice DNA.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {selectedHookIds.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const picked = allHooks.filter((h) => selectedHookIds.includes(h.id));
-                  openAdaptModalForHooks(picked);
-                }}
-                data-testid="vault-adapt-selected-btn"
-                className="inline-flex items-center gap-2 rounded-xl border border-[#D6A662]/40 bg-[#D6A662] px-4 py-2.5 text-xs font-semibold text-[#0B0C0E] transition hover:bg-[#e0b472]"
-              >
-                <Wand2 className="h-3.5 w-3.5" />
-                Adapt Selected ({selectedHookIds.length}/5)
-              </button>
-            )}
+      {/* Single Slim 1-Row Vault Control Bar */}
+      <VaultControlBar
+        tabKey="vault-hook-bank"
+        testIdPrefix="vault-hooks"
+        searchValue={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchPlaceholder="Search 210+ hooks by wording or psychology tag..."
+        searchAriaLabel="Search hook bank templates"
+        activeFilterCount={activeFilterCount}
+        onResetFilters={handleResetFilters}
+        filtersTitle="Hook Bank Filters"
+        primaryAction={
+          selectedHookIds.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                const picked = allHooks.filter((h) => selectedHookIds.includes(h.id));
+                openAdaptModalForHooks(picked);
+              }}
+              data-testid="vault-adapt-selected-btn"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3.5 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[#0B0D10] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Wand2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Adapt ({selectedHookIds.length}/5)</span>
+            </button>
+          ) : (
             <button
               type="button"
               onClick={() => setIsAddModalOpen(true)}
               data-testid="vault-add-custom-hook-btn"
-              className="inline-flex items-center gap-2 rounded-xl border border-white/[0.10] bg-white/[0.04] px-4 py-2.5 text-xs font-medium text-zinc-100 transition hover:border-white/[0.18] hover:bg-white/[0.08]"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3.5 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[#0B0D10] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Plus className="h-3.5 w-3.5 text-[#D6A662]" />
-              + Add Custom Hook
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span>Hook</span>
             </button>
-          </div>
-        </div>
+          )
+        }
+        filtersContent={
+          <div className="space-y-4">
+            {/* Production Format + Saved/Custom */}
+            <div className="space-y-2">
+              <span className="block font-mono text-[11px] uppercase tracking-[0.08em] text-[#8D99A6]">
+                Production Format
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {FORMAT_FILTER_OPTIONS.map((opt) => {
+                  const active = selectedFormat === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setSelectedFormat(opt.id)}
+                      data-testid={`vault-format-filter-${opt.id}`}
+                      className={`min-h-[34px] px-3 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#F59E0B]/15 border-[#F59E0B]/45 text-[#F59E0B] font-semibold'
+                          : 'bg-[#0B0D10] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
 
-        {/* Search & Format Filter Bar */}
-        <div className="mt-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search 210+ hooks by template wording, psychology tag (e.g. Chiaroscuro, Time Compression), or ID..."
-              data-testid="vault-hook-search-input"
-              className="w-full rounded-xl border border-white/[0.08] bg-[#0B0C0E] py-2.5 pl-10 pr-9 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[#D6A662]/50 focus:outline-none"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
-                aria-label="Clear hook search"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {FORMAT_FILTER_OPTIONS.map((opt) => {
-              const active = selectedFormat === opt.id;
-              return (
                 <button
-                  key={opt.id}
                   type="button"
-                  onClick={() => setSelectedFormat(opt.id)}
-                  data-testid={`vault-format-filter-${opt.id}`}
-                  className={`rounded-lg border px-3 py-1.5 text-[11px] font-medium transition ${
-                    active
-                      ? 'border-[#D6A662]/40 bg-[#D6A662]/15 text-[#F3F4F6]'
-                      : 'border-white/[0.08] bg-[#0B0C0E] text-zinc-400 hover:border-white/[0.14] hover:text-zinc-200'
+                  aria-pressed={onlySavedOrCustom}
+                  onClick={() => setOnlySavedOrCustom((prev) => !prev)}
+                  data-testid="vault-filter-saved-custom"
+                  className={`inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    onlySavedOrCustom
+                      ? 'bg-[#F59E0B]/15 border-[#F59E0B]/45 text-[#F59E0B] font-semibold'
+                      : 'bg-[#0B0D10] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
                   }`}
                 >
-                  {opt.label}
+                  <Bookmark className="w-3 h-3" />
+                  <span>Saved / Custom ({savedSet.size + customHooks.length})</span>
                 </button>
-              );
-            })}
+              </div>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setOnlySavedOrCustom((prev) => !prev)}
-              data-testid="vault-filter-saved-custom"
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[11px] font-medium transition ${
-                onlySavedOrCustom
-                  ? 'border-[#D6A662]/40 bg-[#D6A662]/15 text-[#D6A662]'
-                  : 'border-white/[0.08] bg-[#0B0C0E] text-zinc-400 hover:border-white/[0.14] hover:text-zinc-200'
-              }`}
-            >
-              <Bookmark className="h-3 w-3" />
-              Saved / Custom ({savedSet.size + customHooks.length})
-            </button>
+            {/* 10 Psychological Categories */}
+            <div className="space-y-2 pt-3 border-t border-white/[0.08]">
+              <span className="block font-mono text-[11px] uppercase tracking-[0.08em] text-[#8D99A6]">
+                Hook Category
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={selectedCategory === 'All'}
+                  onClick={() => setSelectedCategory('All')}
+                  data-testid="vault-category-all"
+                  className={`min-h-[34px] px-3 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    selectedCategory === 'All'
+                      ? 'bg-[#F59E0B]/15 border-[#F59E0B]/45 text-[#F59E0B] font-semibold'
+                      : 'bg-[#0B0D10] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
+                  }`}
+                >
+                  All Categories ({allHooks.length})
+                </button>
+                {VAULT_HOOK_CATEGORIES.map((category, idx) => {
+                  const active = selectedCategory === category;
+                  const count = categoryCounts.get(category) || 0;
+                  return (
+                    <button
+                      key={category}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setSelectedCategory(category)}
+                      data-testid={`vault-category-pill-${idx + 1}`}
+                      className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#F59E0B]/15 border-[#F59E0B]/45 text-[#F59E0B] font-semibold'
+                          : 'bg-[#0B0D10] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
+                      }`}
+                    >
+                      <span className="mr-1 font-mono text-[10px] text-[#71717A]">{idx + 1}.</span>
+                      {category}
+                      <span className="ml-1.5 font-mono text-[10px] text-[#71717A]">({count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {selectedHookIds.length > 0 && (
+              <div className="pt-3 border-t border-white/[0.08]">
+                <button
+                  type="button"
+                  onClick={() => setIsAddModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg bg-[#0B0D10] border border-white/[0.1] hover:border-[#F59E0B]/50 text-xs font-medium text-[#F8FAFC] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#F59E0B]" />
+                  <span>Add Custom Hook</span>
+                </button>
+              </div>
+            )}
           </div>
-        </div>
+        }
+      />
 
-        {/* 10 Category Filter Pills */}
-        <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-4">
+      {selectedHookIds.length > 0 && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-3 py-2 text-xs">
+          <span className="font-mono tabular-nums text-[#F8FAFC]">
+            {selectedHookIds.length} / 5 hooks selected for batch adaptation
+          </span>
           <button
             type="button"
-            onClick={() => setSelectedCategory('All')}
-            data-testid="vault-category-all"
-            className={`rounded-lg border px-3 py-1.5 text-[11px] font-medium transition ${
-              selectedCategory === 'All'
-                ? 'border-white/25 bg-white/[0.10] text-white'
-                : 'border-white/[0.06] bg-[#0B0C0E] text-zinc-400 hover:border-white/[0.14] hover:text-zinc-200'
-            }`}
+            onClick={() => setSelectedHookIds([])}
+            className="text-xs font-medium text-[#F59E0B] hover:text-amber-300 cursor-pointer whitespace-nowrap"
           >
-            All Categories ({allHooks.length})
+            Clear selection
           </button>
-          {VAULT_HOOK_CATEGORIES.map((category, idx) => {
-            const active = selectedCategory === category;
-            const count = categoryCounts.get(category) || 0;
-            return (
-              <button
-                key={category}
-                type="button"
-                onClick={() => setSelectedCategory(category)}
-                data-testid={`vault-category-pill-${idx + 1}`}
-                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
-                  active
-                    ? 'border-[#D6A662]/45 bg-[#D6A662]/15 text-[#F3F4F6]'
-                    : 'border-white/[0.06] bg-[#0B0C0E] text-zinc-400 hover:border-white/[0.14] hover:text-zinc-200'
-                }`}
-              >
-                <span className="mr-1 font-mono text-[10px] text-zinc-500">{idx + 1}.</span>
-                {category}
-                <span className="ml-1.5 font-mono text-[10px] text-zinc-500">({count})</span>
-              </button>
-            );
-          })}
         </div>
-      </div>
-
-      {/* Results Summary Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <div className="flex items-center gap-2 text-xs text-zinc-400">
-          <Filter className="h-3.5 w-3.5 text-zinc-500" />
-          <span>
-            Showing <strong className="font-mono text-zinc-100">{filteredHooks.length}</strong> of{' '}
-            <strong className="font-mono text-zinc-200">{allHooks.length}</strong> hook structures
-          </span>
-          {(selectedCategory !== 'All' ||
-            selectedFormat !== 'All' ||
-            onlySavedOrCustom ||
-            searchQuery.trim()) && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedCategory('All');
-                setSelectedFormat('All');
-                setOnlySavedOrCustom(false);
-                setSearchQuery('');
-              }}
-              className="ml-2 text-[11px] text-[#D6A662] underline-offset-2 hover:underline"
-            >
-              Reset filters
-            </button>
-          )}
-        </div>
-
-        {selectedHookIds.length > 0 && (
-          <div className="flex items-center gap-3 text-xs">
-            <span className="text-zinc-400">
-              {selectedHookIds.length} selected for batch adaptation
-            </span>
-            <button
-              type="button"
-              onClick={() => setSelectedHookIds([])}
-              className="text-zinc-500 hover:text-zinc-300"
-            >
-              Clear selection
-            </button>
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Hook Cards Grid */}
       {filteredHooks.length === 0 ? (
-        <div className="rounded-2xl border border-white/[0.08] bg-[#121417] p-12 text-center">
-          <p className="text-sm font-medium text-zinc-200">No hook templates match your current filter</p>
-          <p className="mt-1 text-xs text-zinc-500">
-            Try clearing your search query or switching back to All Categories & All Formats.
+        <div className="rounded-xl border border-white/[0.08] bg-[#111419] p-8 sm:p-10 text-center space-y-3">
+          <p className="text-sm font-medium text-[#F8FAFC]">
+            No hook templates match your current filters
           </p>
+          <p className="text-xs text-[#A1A1AA]">
+            Clear your search or reset active filters to view all {allHooks.length} hook structures.
+          </p>
+          <button
+            type="button"
+            onClick={handleResetFilters}
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 rounded-lg bg-[#F59E0B] hover:bg-amber-400 text-[#0B0D10] text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset Filters</span>
+          </button>
         </div>
       ) : (
         <div

@@ -3,31 +3,15 @@ import { db } from './index.ts';
 import { studioMedia, studioRecords, workspaceSettings } from './schema.ts';
 import { getUserProfile } from './userProfilesRepo.ts';
 import type { CreatorProfile } from '../utils/onboardingUtils.ts';
+import {
+  normalizeSyncSnapshot,
+  SYNC_COLLECTION_KEYS,
+  type SyncCollectionName,
+} from '../utils/syncMergeUtils.ts';
 
-export const ALLOWED_STUDIO_COLLECTIONS = [
-  'scripts',
-  'styles',
-  'brainstorms',
-  'chats',
-  'tracks',
-  'analyses',
-  'notes',
-  'calendarTasks',
-  'carousels',
-  'carouselBlueprints',
-  'carouselStyleRefs',
-  'sprints',
-  'scriptLearnings',
-  'productionBoards',
-  'sceneLocations',
-  'scenePlans',
-  'brandProfiles',
-  'aiBoards',
-  'vaultItems',
-  'instagramReels',
-] as const;
+export const ALLOWED_STUDIO_COLLECTIONS = SYNC_COLLECTION_KEYS;
 
-export type StudioCollectionName = (typeof ALLOWED_STUDIO_COLLECTIONS)[number];
+export type StudioCollectionName = SyncCollectionName;
 
 const ALLOWED_COLLECTION_SET = new Set<string>(ALLOWED_STUDIO_COLLECTIONS);
 
@@ -85,28 +69,10 @@ export interface FullUserStudioSnapshot {
 }
 
 function createEmptyCollectionsMap(): Record<StudioCollectionName, Array<Record<string, unknown>>> {
-  return {
-    scripts: [],
-    styles: [],
-    brainstorms: [],
-    chats: [],
-    tracks: [],
-    analyses: [],
-    notes: [],
-    calendarTasks: [],
-    carousels: [],
-    carouselBlueprints: [],
-    carouselStyleRefs: [],
-    sprints: [],
-    scriptLearnings: [],
-    productionBoards: [],
-    sceneLocations: [],
-    scenePlans: [],
-    brandProfiles: [],
-    aiBoards: [],
-    vaultItems: [],
-    instagramReels: [],
-  };
+  return normalizeSyncSnapshot(null).collections as Record<
+    StudioCollectionName,
+    Array<Record<string, unknown>>
+  >;
 }
 
 export async function getAllUserStudioData(userUid: string): Promise<FullUserStudioSnapshot> {
@@ -133,6 +99,9 @@ export async function getAllUserStudioData(userUid: string): Promise<FullUserStu
     const collections = createEmptyCollectionsMap();
     for (const row of records) {
       if (!isAllowedStudioCollection(row.collection)) continue;
+      if (!Array.isArray(collections[row.collection])) {
+        collections[row.collection] = [];
+      }
       const item = {
         ...(row.payload && typeof row.payload === 'object' ? row.payload : {}),
         id: row.recordId,

@@ -1,3 +1,139 @@
+export const SYNC_COLLECTION_KEYS = [
+  'scripts',
+  'styles',
+  'brainstorms',
+  'chats',
+  'tracks',
+  'analyses',
+  'notes',
+  'calendarTasks',
+  'carousels',
+  'carouselBlueprints',
+  'carouselStyleRefs',
+  'sprints',
+  'scriptLearnings',
+  'productionBoards',
+  'sceneLocations',
+  'scenePlans',
+  'brandProfiles',
+  'aiBoards',
+  'vaultItems',
+  'instagramReels',
+] as const;
+
+export type SyncCollectionName = (typeof SYNC_COLLECTION_KEYS)[number];
+
+export interface CloudSnapshot {
+  ok: boolean;
+  collections: Record<string, Array<Record<string, unknown>>>;
+  settings: Record<string, unknown> | null;
+  userProfile?: Record<string, unknown> | null;
+  carouselPhotos: Array<Record<string, unknown>>;
+  totalRecords: number;
+  [key: string]: unknown;
+}
+
+const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function createEmptySnapshotCollections(): Record<string, Array<Record<string, unknown>>> {
+  const collections: Record<string, Array<Record<string, unknown>>> = {};
+  for (const key of SYNC_COLLECTION_KEYS) {
+    collections[key] = [];
+  }
+  return collections;
+}
+
+function sanitizeSnapshotCollectionArray(rawList: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(rawList)) return [];
+  const out: Array<Record<string, unknown>> = [];
+  for (const item of rawList) {
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      out.push(item as Record<string, unknown>);
+    }
+  }
+  return out;
+}
+
+/**
+ * Canonical sanitizer for every cloud sync snapshot entering or leaving memory,
+ * localStorage, WebSocket deltas, or Supabase/Cloud SQL API responses.
+ * Always guarantees a valid object with every expected collection initialized to an array.
+ */
+export function normalizeSyncSnapshot(raw: unknown): CloudSnapshot {
+  const collections = createEmptySnapshotCollections();
+
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      ok: true,
+      collections,
+      settings: null,
+      userProfile: null,
+      carouselPhotos: [],
+      totalRecords: 0,
+    };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const rawCollections =
+    obj.collections && typeof obj.collections === 'object' && !Array.isArray(obj.collections)
+      ? (obj.collections as Record<string, unknown>)
+      : {};
+
+  for (const key of SYNC_COLLECTION_KEYS) {
+    collections[key] = sanitizeSnapshotCollectionArray(rawCollections[key]);
+  }
+
+  for (const [key, val] of Object.entries(rawCollections)) {
+    if (PROTOTYPE_POLLUTION_KEYS.has(key) || key in collections) continue;
+    collections[key] = sanitizeSnapshotCollectionArray(val);
+  }
+
+  const settings =
+    obj.settings && typeof obj.settings === 'object' && !Array.isArray(obj.settings)
+      ? (obj.settings as Record<string, unknown>)
+      : null;
+
+  const userProfile =
+    obj.userProfile && typeof obj.userProfile === 'object' && !Array.isArray(obj.userProfile)
+      ? (obj.userProfile as Record<string, unknown>)
+      : null;
+
+  const carouselPhotos = Array.isArray(obj.carouselPhotos)
+    ? obj.carouselPhotos.filter(
+        (item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === 'object' && !Array.isArray(item))
+      )
+    : [];
+
+  const totalRecords =
+    typeof obj.totalRecords === 'number' && Number.isFinite(obj.totalRecords)
+      ? Math.max(0, Math.round(obj.totalRecords))
+      : 0;
+
+  return {
+    ...obj,
+    ok: typeof obj.ok === 'boolean' ? obj.ok : true,
+    collections,
+    settings,
+    userProfile,
+    carouselPhotos,
+    totalRecords,
+  };
+}
+
+/**
+ * Safe defensive accessor for a collection inside any sync snapshot.
+ */
+export function safeGetSnapshotCollection(
+  snapshot: unknown,
+  col: string
+): Array<Record<string, unknown>> {
+  if (!col || PROTOTYPE_POLLUTION_KEYS.has(col)) return [];
+  const safe = normalizeSyncSnapshot(snapshot);
+  const list = safe.collections?.[col];
+  return Array.isArray(list) ? list : [];
+}
+
 export interface SyncableItem {
   id: string;
   updatedAt?: string;
@@ -35,6 +171,14 @@ export function compareSyncTimestamps(aKey: string, bKey: string, skewToleranceM
   return aKey.localeCompare(bKey);
 }
 
+function filterValidSyncableItems<T extends SyncableItem>(items: T[] | null | undefined): T[] {
+  if (!Array.isArray(items)) return [];
+  return items.filter(
+    (item): item is T =>
+      Boolean(item && typeof item === 'object' && typeof item.id === 'string' && item.id.length > 0)
+  );
+}
+
 /**
  * Merges local-only items and newer offline-edited items with cloud items on the first
  * snapshot after sign-in or after a daily quota pause resets.
@@ -43,8 +187,8 @@ export function compareSyncTimestamps(aKey: string, bKey: string, skewToleranceM
  * - Never overwrites newer local edits with older cloud snapshots.
  */
 export function mergeInitialSyncCollection<T extends SyncableItem>(
-  localItems: T[],
-  cloudItems: T[],
+  localItems: T[] | null | undefined,
+  cloudItems: T[] | null | undefined,
   options?: {
     shouldUploadLocal?: (item: T) => boolean;
     preserveOrder?: boolean;
@@ -53,15 +197,17 @@ export function mergeInitialSyncCollection<T extends SyncableItem>(
 ): InitialMergeResult<T> {
   const shouldUpload = options?.shouldUploadLocal ?? (() => true);
   const unsyncedIds = options?.unsyncedLocalIds;
+  const safeLocal = filterValidSyncableItems(localItems);
+  const safeCloud = filterValidSyncableItems(cloudItems);
   const cloudById = new Map<string, T>();
-  for (const item of cloudItems) {
+  for (const item of safeCloud) {
     cloudById.set(item.id, item);
   }
 
   const toUpload: T[] = [];
   const mergedMap = new Map<string, T>(cloudById);
 
-  for (const local of localItems) {
+  for (const local of safeLocal) {
     const cloudMatch = cloudById.get(local.id);
     if (!cloudMatch) {
       if (shouldUpload(local)) {
@@ -97,22 +243,25 @@ export function mergeInitialSyncCollection<T extends SyncableItem>(
  * while still honoring remote deletes of synced items).
  */
 export function reconcileLiveCloudSnapshot<T extends SyncableItem>(
-  localItems: T[],
-  cloudItems: T[],
-  pendingUploadIds: ReadonlySet<string>,
+  localItems: T[] | null | undefined,
+  cloudItems: T[] | null | undefined,
+  pendingUploadIds: ReadonlySet<string> | null | undefined,
   options?: {
     preserveOrder?: boolean;
     unsyncedLocalIds?: ReadonlySet<string>;
   }
 ): T[] {
   const unsyncedIds = options?.unsyncedLocalIds;
+  const safePending = pendingUploadIds ?? new Set<string>();
+  const safeLocal = filterValidSyncableItems(localItems);
+  const safeCloud = filterValidSyncableItems(cloudItems);
   const mergedById = new Map<string, T>();
-  for (const item of cloudItems) {
+  for (const item of safeCloud) {
     mergedById.set(item.id, item);
   }
 
-  for (const local of localItems) {
-    const isPending = pendingUploadIds.has(local.id);
+  for (const local of safeLocal) {
+    const isPending = safePending.has(local.id);
     const isUnsynced = unsyncedIds ? unsyncedIds.has(local.id) : false;
     if (!isPending && !isUnsynced) continue;
 

@@ -12,11 +12,12 @@ import {
   type CopilotNextMoveChip,
   type PulseOutlierInsight,
 } from '../utils/copilotAgentUtils';
-import type {
-  InstagramBoardSuggestion,
-  InstagramDailyPulseState,
-  InstagramPulseReminder,
-  PulseTimelineWindow,
+import {
+  isPlaceholderInstagramHandle,
+  type InstagramBoardSuggestion,
+  type InstagramDailyPulseState,
+  type InstagramPulseReminder,
+  type PulseTimelineWindow,
 } from '../utils/instagramPulseUtils';
 import type { ScriptBlueprint, VideoAnalysisResult } from '../types/script';
 import type {
@@ -34,7 +35,7 @@ interface ChannelPerformanceViewProps {
   savedAnalyses: VideoAnalysisResult[];
   ultraEcoMode?: boolean;
   onChangeIgPulseUrl: (nextUrl: string) => void;
-  onToggleIgPulseAutoSync: (enabled: boolean) => void;
+  onToggleIgPulseAutoSync?: (enabled: boolean) => void;
   onChangeIgPulseTimelineWindow?: (timelineWindow: PulseTimelineWindow) => void;
   onSyncIgPulseNow: (overrideUrl?: string, options?: { forceRefresh?: boolean }) => Promise<void>;
   onScheduleIgPulseReminder: (reminder: InstagramPulseReminder) => void;
@@ -102,11 +103,13 @@ export const ChannelPerformanceView: React.FC<ChannelPerformanceViewProps> = ({
     onTriggerPulseOutlierAction?.(insight.chip);
   };
 
-  const cleanHandle = (
-    connectedIgHandle ||
-    igPulseState.instagramUrlOrHandle ||
-    ''
-  )
+  const rawPulse = !isPlaceholderInstagramHandle(igPulseState.instagramUrlOrHandle)
+    ? igPulseState.instagramUrlOrHandle
+    : '';
+  const rawConnected = !isPlaceholderInstagramHandle(connectedIgHandle)
+    ? connectedIgHandle || ''
+    : '';
+  const cleanHandle = (rawPulse || rawConnected || '')
     .replace(/^https?:\/\/(www\.)?instagram\.com\//i, '')
     .replace(/\/.*$/, '')
     .replace(/^@/, '')
@@ -115,9 +118,9 @@ export const ChannelPerformanceView: React.FC<ChannelPerformanceViewProps> = ({
   return (
     <main
       data-testid="channel-performance-view"
-      className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6"
+      className="max-w-[1360px] w-full min-w-0 overflow-x-clip mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6"
     >
-      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#222B35]">
+      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-white/[0.08] min-w-0">
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
             <TrendingUp className="w-4 h-4 text-[#E89D3C]" />
@@ -153,18 +156,27 @@ export const ChannelPerformanceView: React.FC<ChannelPerformanceViewProps> = ({
           onDissect={handleDissectInsight}
         />
       ) : (
-        <div className="bg-[#13181E] border border-[#222B35] rounded-[10px] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Sparkles className="w-4 h-4 text-[#E89D3C] shrink-0" />
-            <span className="text-[13px] text-[#C2CBD4]">
-              Sync your Instagram channel below to highlight your highest-performing personal outlier Reel.
+        <div className="bg-[#111419] border border-white/[0.08] rounded-[10px] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Sparkles className="w-4 h-4 text-[#F59E0B] shrink-0" />
+            <span className="text-[13px] text-[#C2CBD4] min-w-0 break-words">
+              {isSyncingIgPulse && cleanHandle
+                ? `Syncing @${cleanHandle} live metrics to detect your top-performing personal outlier Reel...`
+                : cleanHandle
+                  ? `Personal outlier detection is connected to @${cleanHandle}.`
+                  : 'Connect your Instagram handle below to highlight your highest-performing personal outlier Reel.'}
             </span>
           </div>
           <button
             type="button"
-            onClick={() => void onSyncIgPulseNow(undefined, { forceRefresh: true })}
+            onClick={() =>
+              void onSyncIgPulseNow(
+                cleanHandle ? `@${cleanHandle}` : undefined,
+                { forceRefresh: true }
+              )
+            }
             disabled={isSyncingIgPulse}
-            className="px-3 py-1.5 rounded-[6px] bg-[#E89D3C] text-[#0B0E11] text-[12px] font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+            className="px-3 py-1.5 rounded-[6px] bg-[#111419] hover:bg-[#181C24] border border-white/[0.08] text-[#E4E4E7] hover:text-white text-[12px] font-medium cursor-pointer disabled:opacity-50 shrink-0 self-start sm:self-auto"
           >
             {isSyncingIgPulse ? 'Syncing...' : 'Sync My Channel'}
           </button>
@@ -176,6 +188,7 @@ export const ChannelPerformanceView: React.FC<ChannelPerformanceViewProps> = ({
         pulseState={igPulseState}
         isSyncing={isSyncingIgPulse}
         error={igPulseError}
+        connectedIgHandle={connectedIgHandle}
         onChangeInstagramUrl={onChangeIgPulseUrl}
         onToggleAutoSyncDaily={onToggleIgPulseAutoSync}
         onChangeTimelineWindow={onChangeIgPulseTimelineWindow}
@@ -214,6 +227,7 @@ export const ChannelPerformanceView: React.FC<ChannelPerformanceViewProps> = ({
         onDissectIntoScript={onDissectReelIntoScript}
         onSendToVideoAnalyzer={onSendReelToVideoAnalyzer}
         onSendToBoardAgent={onSendReelToBoardAgent}
+        minimizeSourceId="channel-pulse"
       />
     </main>
   );

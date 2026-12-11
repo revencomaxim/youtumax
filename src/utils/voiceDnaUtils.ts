@@ -5,6 +5,7 @@ export interface VoiceDnaProfile {
   toneAndEnergy: string;
   signaturePhrases: string[];
   wordsToAvoid: string[];
+  bannedWordsCustomized?: boolean;
   cadenceSnippets: string[];
   summaryRules: string[];
   sampleCount?: number;
@@ -34,7 +35,7 @@ export const VOICE_DNA_HEADER = 'X-Voice-Dna-Profile';
 export const VOICE_DNA_DISABLED_HEADER = 'X-Voice-Dna-Disabled';
 export const VOICE_DNA_STORAGE_KEY = 'youtumax_voice_dna_v1';
 
-export const PERMANENT_ANTI_SLOP_BAN_LIST: readonly string[] = [
+export const DEFAULT_BANNED_WORDS: readonly string[] = [
   'unlock',
   'elevate',
   'game-changer',
@@ -46,6 +47,8 @@ export const PERMANENT_ANTI_SLOP_BAN_LIST: readonly string[] = [
   'forced exclamation marks',
   'hype clichés',
 ];
+
+export const PERMANENT_ANTI_SLOP_BAN_LIST = DEFAULT_BANNED_WORDS;
 
 export const VOICE_DNA_STEP1_PROMPTS: readonly string[] = [
   'What did you do today?',
@@ -106,20 +109,105 @@ function cleanStringList(raw: unknown, maxItems: number, maxChars: number): stri
 }
 
 /**
- * Ensures the permanent anti-AI-slop ban list is always merged with any creator-specific avoided words.
+ * Resolves `wordsToAvoid` + `bannedWordsCustomized` without silently re-adding locked defaults.
+ * - If `bannedWordsCustomized === true`: respects `rawWordsToAvoid` verbatim (even `[]`).
+ * - Otherwise seeds `DEFAULT_BANNED_WORDS` ONLY when `rawWordsToAvoid` is undefined/null.
  */
-export function mergePermanentBanList(rawWordsToAvoid: unknown): string[] {
+export function resolveWordsToAvoidState(
+  rawWordsToAvoid: unknown,
+  rawCustomized: unknown
+): { wordsToAvoid: string[]; bannedWordsCustomized: boolean } {
+  if (rawCustomized === true) {
+    return {
+      wordsToAvoid: cleanStringList(rawWordsToAvoid, 28, 60),
+      bannedWordsCustomized: true,
+    };
+  }
+  if (rawWordsToAvoid === undefined || rawWordsToAvoid === null) {
+    return {
+      wordsToAvoid: [...DEFAULT_BANNED_WORDS],
+      bannedWordsCustomized: false,
+    };
+  }
+  return {
+    wordsToAvoid: cleanStringList(rawWordsToAvoid, 28, 60),
+    bannedWordsCustomized: false,
+  };
+}
+
+export function seedDefaultBannedWordsWithExtras(rawWordsToAvoid: unknown): string[] {
   const custom = cleanStringList(rawWordsToAvoid, 24, 60);
   const seen = new Set<string>();
-  const merged: string[] = [];
-  for (const w of [...custom, ...PERMANENT_ANTI_SLOP_BAN_LIST]) {
+  const seeded: string[] = [];
+  for (const w of [...custom, ...DEFAULT_BANNED_WORDS]) {
     const key = w.toLowerCase().trim();
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    merged.push(w.trim());
-    if (merged.length >= 28) break;
+    seeded.push(w.trim());
+    if (seeded.length >= 28) break;
   }
-  return merged;
+  return seeded;
+}
+
+export function applyVoiceDnaWordsPatch(
+  profile: VoiceDnaProfile,
+  nextWordsToAvoid: string[],
+  options?: { resetToDefaults?: boolean }
+): VoiceDnaProfile {
+  const cleaned = cleanStringList(nextWordsToAvoid, 28, 60);
+  return {
+    ...profile,
+    wordsToAvoid: options?.resetToDefaults ? [...DEFAULT_BANNED_WORDS] : cleaned,
+    bannedWordsCustomized: true,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Cleanly appends user-entered onboarding avoided words/topics into VoiceDnaProfile.wordsToAvoid
+ * without ever re-introducing locked defaults or overwriting `bannedWordsCustomized: true`.
+ */
+export function mergeOnboardingAvoidedWordsIntoVoiceDna(
+  existing: VoiceDnaProfile | null,
+  avoidedWords: readonly string[] | undefined,
+  options?: {
+    toneAndEnergy?: string;
+    uniquePerspective?: string;
+  }
+): VoiceDnaProfile | null {
+  const incoming = cleanStringList(avoidedWords, 24, 60);
+  if (incoming.length === 0) return existing;
+
+  const now = new Date().toISOString();
+  if (existing) {
+    const merged = cleanStringList([...(existing.wordsToAvoid || []), ...incoming], 28, 60);
+    return {
+      ...existing,
+      wordsToAvoid: merged,
+      bannedWordsCustomized: existing.bannedWordsCustomized ?? false,
+      updatedAt: now,
+    };
+  }
+
+  return {
+    enabled: true,
+    measuredWpm: VOICE_DNA_DEFAULT_WPM,
+    pacingAndRhythm: 'Natural short-form pacing calibrated from Creator DNA onboarding.',
+    toneAndEnergy:
+      (options?.toneAndEnergy || '').trim().slice(0, 220) || 'Direct, clear, zero-fluff authority.',
+    signaturePhrases: [],
+    wordsToAvoid: seedDefaultBannedWordsWithExtras(incoming),
+    bannedWordsCustomized: false,
+    cadenceSnippets: [],
+    summaryRules:
+      options?.uniquePerspective && options.uniquePerspective.trim()
+        ? [options.uniquePerspective.trim().slice(0, 220)]
+        : [],
+    sampleCount: 0,
+    version: 1,
+    analyzedAt: now,
+    updatedAt: now,
+  };
 }
 
 export function sanitizeVoiceDnaProfile(raw: unknown): VoiceDnaProfile | null {
@@ -135,7 +223,10 @@ export function sanitizeVoiceDnaProfile(raw: unknown): VoiceDnaProfile | null {
       ? obj.toneAndEnergy.replace(/\s+/g, ' ').trim().slice(0, 260)
       : '';
   const signaturePhrases = cleanStringList(obj.signaturePhrases, 14, 70);
-  const wordsToAvoid = mergePermanentBanList(obj.wordsToAvoid);
+  const { wordsToAvoid, bannedWordsCustomized } = resolveWordsToAvoidState(
+    obj.wordsToAvoid,
+    obj.bannedWordsCustomized
+  );
   const cadenceSnippets = cleanStringList(obj.cadenceSnippets, 5, 160);
   const summaryRules = cleanStringList(obj.summaryRules, 14, 150);
 
@@ -158,6 +249,7 @@ export function sanitizeVoiceDnaProfile(raw: unknown): VoiceDnaProfile | null {
     toneAndEnergy: toneAndEnergy || 'Direct, grounded, conversational, unscripted.',
     signaturePhrases,
     wordsToAvoid,
+    ...(bannedWordsCustomized ? { bannedWordsCustomized: true } : {}),
     cadenceSnippets,
     summaryRules:
       summaryRules.length > 0
@@ -210,11 +302,13 @@ export function buildVoiceDnaPrompt(voiceDna: VoiceDnaProfile | null | undefined
     );
   }
 
-  lines.push(
-    `- STRICTLY BANNED WORDS & TONES (NEVER USE): ${safe.wordsToAvoid
-      .slice(0, 20)
-      .join(', ')}`
-  );
+  if (safe.wordsToAvoid.length > 0) {
+    lines.push(
+      `- STRICTLY BANNED WORDS & TONES (NEVER USE): ${safe.wordsToAvoid
+        .slice(0, 20)
+        .join(', ')}`
+    );
+  }
 
   if (safe.summaryRules.length > 0) {
     lines.push('- Writing & Speaking Rules (OBEY ALL):');
@@ -240,7 +334,7 @@ export function buildVoiceDnaCacheSignature(voiceDna: VoiceDnaProfile | null | u
   if (!voiceDna || !voiceDna.enabled) return 'vdna:off';
   const rulesSig = (voiceDna.summaryRules || []).join('|').slice(0, 80);
   const avoidSig = (voiceDna.wordsToAvoid || []).slice(0, 6).join(',').slice(0, 40);
-  return `vdna:on:${clampVoiceDnaWpm(voiceDna.measuredWpm)}:${voiceDna.updatedAt || ''}:${rulesSig.length}:${avoidSig.length}`;
+  return `vdna:on:${clampVoiceDnaWpm(voiceDna.measuredWpm)}:${voiceDna.updatedAt || ''}:${rulesSig.length}:${avoidSig.length}:${voiceDna.wordsToAvoid?.length || 0}`;
 }
 
 /**
@@ -338,7 +432,8 @@ export function encodeVoiceDnaHeader(voiceDna: VoiceDnaProfile | null | undefine
       pacingAndRhythm: safe.pacingAndRhythm.slice(0, 260),
       toneAndEnergy: safe.toneAndEnergy.slice(0, 180),
       signaturePhrases: safe.signaturePhrases.slice(0, 8),
-      wordsToAvoid: safe.wordsToAvoid.slice(0, 16),
+      wordsToAvoid: safe.wordsToAvoid.slice(0, 20),
+      ...(safe.bannedWordsCustomized ? { bannedWordsCustomized: true } : {}),
       cadenceSnippets: safe.cadenceSnippets.slice(0, 4).map((s) => s.slice(0, 120)),
       summaryRules: safe.summaryRules.slice(0, 10).map((r) => r.slice(0, 130)),
       updatedAt: safe.updatedAt,
@@ -454,7 +549,7 @@ export function buildLocalVoiceDnaFallbackFromText(
       detectedConnectors.length > 0
         ? detectedConnectors
         : ['Honestly', 'The thing is', 'So basically'],
-    wordsToAvoid: [...PERMANENT_ANTI_SLOP_BAN_LIST],
+    wordsToAvoid: [...DEFAULT_BANNED_WORDS],
     cadenceSnippets: sentences.slice(0, 3).map((s) => s.split(/\s+/).slice(0, 12).join(' ')),
     summaryRules: [
       shortSentenceStyle

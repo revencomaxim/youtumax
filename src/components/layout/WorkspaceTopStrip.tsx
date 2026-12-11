@@ -1,9 +1,11 @@
-import React from 'react';
-import { ArrowRight, Check, PlayCircle, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { ArrowRight, Check, ChevronDown, PlayCircle, Sparkles, X } from 'lucide-react';
 import {
-  getFirstVideoCompletedCount,
+  getFirstVideoGuideSummary,
   isFirstVideoChecklistDone,
   type FirstVideoChecklistState,
+  type FirstVideoStepId,
 } from '../../utils/firstVideoChecklist';
 
 export interface WorkspaceResumeTarget {
@@ -26,7 +28,7 @@ export interface WorkspaceTopStripProps {
 /**
  * Responsive top strip rendered exclusively at the top of 01 Discover.
  * Strict mutual exclusion:
- *  - Shows the one-time "First Video" 3-step momentum strip until completed or dismissed.
+ *  - Shows the slim, expandable "First Video" 3-step loop strip until completed or dismissed.
  *  - Otherwise shows a single quiet 1-line "Continue: [Title] ->" strip for returning users.
  */
 export const WorkspaceTopStrip: React.FC<WorkspaceTopStripProps> = ({
@@ -38,170 +40,276 @@ export const WorkspaceTopStrip: React.FC<WorkspaceTopStripProps> = ({
   onTriggerStepDraftScript,
   onResumeTarget,
 }) => {
+  const [isExpanded, setIsExpanded] = useState(false);
   const showChecklist = !isFirstVideoChecklistDone(checklist);
 
-  if (showChecklist) {
-    const completedCount = getFirstVideoCompletedCount(checklist);
-    const progressPct = Math.round((completedCount / 3) * 100);
+  useEffect(() => {
+    if (!showChecklist && isExpanded) {
+      setIsExpanded(false);
+    }
+  }, [showChecklist, isExpanded]);
 
-    const nextStep: {
-      number: number;
-      label: string;
-      actionLabel: string;
-      onClick: () => void;
-    } = !checklist.dnaMapped
-      ? {
-          number: 1,
-          label: 'Map Creator DNA',
-          actionLabel: 'Map DNA',
-          onClick: onTriggerStepDna,
-        }
-      : !checklist.pinnedReel
-        ? {
-            number: 2,
-            label: 'Pin 1 Reel to Studio',
-            actionLabel: '2. Pin 1 Reel',
-            onClick: onTriggerStepPinReel,
-          }
-        : {
-            number: 3,
-            label: 'Draft First Script',
-            actionLabel: '3. Draft Script',
-            onClick: onTriggerStepDraftScript,
-          };
+  useEffect(() => {
+    if (!isExpanded) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsExpanded(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isExpanded]);
+
+  if (showChecklist) {
+    const { completedCount, progressPercent, activeStepId, steps } =
+      getFirstVideoGuideSummary(checklist);
+
+    const stepActionMap: Record<FirstVideoStepId, () => void> = {
+      dna: onTriggerStepDna,
+      pin: onTriggerStepPinReel,
+      script: onTriggerStepDraftScript,
+    };
+
+    const runStepAndCollapse = (stepId: FirstVideoStepId) => {
+      setIsExpanded(false);
+      stepActionMap[stepId]();
+    };
+
+    const activeStep = steps.find((s) => s.id === activeStepId) || steps[steps.length - 1];
 
     return (
       <div
         data-testid="first-video-momentum-strip"
         className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-3"
       >
-        {/* DESKTOP: Single horizontal row */}
-        <div className="hidden md:flex items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#111419] px-4 py-2.5">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.1em] text-amber-400 shrink-0">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>First Video</span>
-              <span className="text-[#71717A] tabular-nums">({completedCount}/3)</span>
-            </span>
-
-            <span className="h-4 w-px bg-white/[0.08] shrink-0" aria-hidden="true" />
-
-            <div className="flex items-center gap-2 min-w-0">
-              {/* Step 1 */}
-              <button
-                type="button"
-                onClick={onTriggerStepDna}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs whitespace-nowrap transition-colors cursor-pointer ${
-                  checklist.dnaMapped
-                    ? 'text-emerald-300 bg-emerald-500/10 border border-emerald-500/25'
-                    : 'text-[#F8FAFC] bg-amber-500/12 border border-amber-500/35 font-medium'
-                }`}
-              >
-                {checklist.dnaMapped ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                ) : (
-                  <span className="font-mono text-[11px] text-amber-400">1.</span>
-                )}
-                <span>Creator DNA Mapped</span>
-              </button>
-
-              <span className="text-[#52525B] text-xs" aria-hidden="true">
-                ·
-              </span>
-
-              {/* Step 2 */}
-              <button
-                type="button"
-                data-testid="checklist-step-pin-reel"
-                onClick={onTriggerStepPinReel}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs whitespace-nowrap transition-colors cursor-pointer ${
-                  checklist.pinnedReel
-                    ? 'text-emerald-300 bg-emerald-500/10 border border-emerald-500/25'
-                    : checklist.dnaMapped
-                      ? 'text-amber-300 bg-amber-500/12 border border-amber-500/40 font-semibold hover:bg-amber-500/20'
-                      : 'text-[#A1A1AA] border border-white/[0.06] hover:text-[#F8FAFC]'
-                }`}
-              >
-                {checklist.pinnedReel ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                ) : (
-                  <span className="font-mono text-[11px]">2.</span>
-                )}
-                <span>Pin 1 Reel</span>
-              </button>
-
-              <span className="text-[#52525B] text-xs" aria-hidden="true">
-                ·
-              </span>
-
-              {/* Step 3 */}
-              <button
-                type="button"
-                data-testid="checklist-step-draft-script"
-                onClick={onTriggerStepDraftScript}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs whitespace-nowrap transition-colors cursor-pointer ${
-                  checklist.draftedScript
-                    ? 'text-emerald-300 bg-emerald-500/10 border border-emerald-500/25'
-                    : checklist.pinnedReel
-                      ? 'text-amber-300 bg-amber-500/12 border border-amber-500/40 font-semibold hover:bg-amber-500/20'
-                      : 'text-[#A1A1AA] border border-white/[0.06] hover:text-[#F8FAFC]'
-                }`}
-              >
-                {checklist.draftedScript ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                ) : (
-                  <span className="font-mono text-[11px]">3.</span>
-                )}
-                <span>Draft First Script</span>
-              </button>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            data-testid="dismiss-first-video-strip-btn"
-            onClick={onDismissChecklist}
-            aria-label="Dismiss First Video checklist"
-            title="Dismiss checklist"
-            className="flex items-center justify-center w-7 h-7 rounded-md text-[#71717A] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer shrink-0 transition-colors"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* MOBILE (< 768px): Compact single-action bar + slim progress indicator */}
-        <div className="flex md:hidden flex-col gap-2 rounded-xl border border-white/[0.08] bg-[#111419] px-3 py-2.5">
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
-              <span className="font-mono text-[11px] font-semibold tabular-nums text-amber-400 shrink-0">
-                {completedCount}/3
-              </span>
-              <div className="h-1.5 flex-1 max-w-[96px] rounded-full bg-white/[0.08] overflow-hidden shrink-0">
-                <div
-                  className="h-full rounded-full bg-[#F59E0B] transition-[width] duration-300"
-                  style={{ width: `${progressPct}%` }}
-                />
-              </div>
-              <button
-                type="button"
-                onClick={nextStep.onClick}
-                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-amber-500/15 border border-amber-500/35 text-xs font-semibold text-amber-300 truncate cursor-pointer"
-              >
-                <span className="truncate">{nextStep.actionLabel}</span>
-                <ArrowRight className="w-3 h-3 shrink-0" />
-              </button>
-            </div>
-
+        <div className="rounded-xl border border-white/[0.08] bg-[#111419] overflow-hidden shadow-sm">
+          {/* Collapsed Header Row: Compact on 375px-430px mobile & crisp single-row on desktop */}
+          <div className="flex items-center justify-between gap-2 min-w-0 px-3 py-2 sm:px-4">
             <button
               type="button"
-              data-testid="mobile-dismiss-first-video-strip-btn"
-              onClick={onDismissChecklist}
-              aria-label="Dismiss checklist"
-              className="flex items-center justify-center min-w-[36px] min-h-[36px] rounded-lg text-[#71717A] hover:text-[#F8FAFC] cursor-pointer shrink-0"
+              data-testid="first-video-progress-toggle"
+              onClick={() => setIsExpanded((v) => !v)}
+              aria-expanded={isExpanded}
+              aria-controls="first-video-guide-panel"
+              className="flex items-center gap-2 sm:gap-2.5 min-w-0 text-left cursor-pointer group py-0.5"
             >
-              <X className="w-4 h-4" />
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-[#A1A1AA] group-hover:text-[#F8FAFC] transition-colors whitespace-nowrap shrink-0">
+                FIRST VIDEO
+              </span>
+              <span className="font-mono text-xs font-semibold tabular-nums text-[#F59E0B] shrink-0">
+                {completedCount}/3
+              </span>
+              <span
+                aria-hidden="true"
+                className="w-8 min-[400px]:w-12 sm:w-20 h-1.5 rounded-full bg-white/10 overflow-hidden shrink-0"
+              >
+                <span
+                  className="block h-full rounded-full bg-[#F59E0B] transition-[width] duration-300"
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </span>
+              <span className="hidden lg:inline text-xs text-[#A1A1AA] truncate">
+                Next: <span className="text-[#F8FAFC] font-medium">{activeStep.title}</span>
+              </span>
             </button>
+
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid={
+                  activeStep.id === 'pin'
+                    ? 'checklist-step-pin-reel-quick'
+                    : activeStep.id === 'script'
+                      ? 'checklist-step-draft-script-quick'
+                      : 'checklist-step-dna-quick'
+                }
+                onClick={() => runStepAndCollapse(activeStep.id)}
+                className="inline-flex items-center justify-center min-h-[30px] px-2 sm:px-2.5 py-1 rounded-lg bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/35 hover:bg-[#F59E0B]/25 text-[11px] sm:text-xs font-medium whitespace-nowrap truncate max-w-[132px] min-[400px]:max-w-[165px] sm:max-w-none transition-colors cursor-pointer"
+              >
+                <span className="truncate">{activeStep.quickCtaLabel}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="first-video-expand-btn"
+                onClick={() => setIsExpanded((v) => !v)}
+                aria-label={isExpanded ? 'Collapse first video guide' : 'Expand first video guide'}
+                aria-expanded={isExpanded}
+                aria-controls="first-video-guide-panel"
+                title={isExpanded ? 'Hide First Video guide' : 'Show First Video guide'}
+                className="inline-flex items-center justify-center w-[30px] h-[30px] rounded-lg border border-white/[0.08] bg-[#0B0D10] text-[#A1A1AA] hover:text-[#F8FAFC] hover:border-white/[0.2] transition-colors cursor-pointer shrink-0"
+              >
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-200 motion-reduce:transition-none ${
+                    isExpanded ? 'rotate-180 text-[#F59E0B]' : ''
+                  }`}
+                />
+              </button>
+
+              <button
+                type="button"
+                data-testid="dismiss-first-video-strip-btn"
+                onClick={() => {
+                  setIsExpanded(false);
+                  onDismissChecklist();
+                }}
+                aria-label="Dismiss checklist"
+                title="Dismiss checklist"
+                className="inline-flex items-center justify-center w-[30px] h-[30px] rounded-lg text-[#71717A] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
+
+          {/* Expandable Interactive 3-Step Guide Body */}
+          <AnimatePresence initial={false}>
+            {isExpanded && (
+              <motion.div
+                id="first-video-guide-panel"
+                data-testid="first-video-guide-panel"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="overflow-hidden border-t border-white/[0.08] bg-[#0B0D10]/60 motion-reduce:transition-none"
+              >
+                <div className="px-3 py-3 sm:px-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <p className="text-xs text-[#D4D4D8] leading-relaxed">
+                      Your First Video Loop — go from niche inspiration to a shoot-ready script in 3 quick steps.
+                    </p>
+                    <span className="font-mono text-[11px] tabular-nums text-[#F59E0B] shrink-0">
+                      {completedCount} of 3 complete
+                    </span>
+                  </div>
+
+                  {completedCount === 3 ? (
+                    <div className="rounded-xl border border-emerald-500/35 bg-[#111419] p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0">
+                          <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#F8FAFC]">
+                            First video workflow unlocked
+                          </p>
+                          <p className="text-xs text-[#A1A1AA]">
+                            Your Creator DNA, reference Reel, and first script loop are ready.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsExpanded(false);
+                          onDismissChecklist();
+                        }}
+                        className="shrink-0 text-xs font-semibold px-3.5 py-1.5 rounded-lg bg-[#F59E0B] text-[#0B0D10] hover:opacity-90 transition-opacity cursor-pointer"
+                      >
+                        Done
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {steps.map((step) => {
+                        const testId =
+                          step.id === 'pin'
+                            ? 'checklist-step-pin-reel'
+                            : step.id === 'script'
+                              ? 'checklist-step-draft-script'
+                              : 'checklist-step-dna';
+
+                        return (
+                          <div
+                            key={step.id}
+                            data-testid={`first-video-guide-step-${step.id}`}
+                            className={`rounded-xl bg-[#111419] border p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 min-w-0 transition-colors ${
+                              step.isActive
+                                ? 'border-[#F59E0B]/40'
+                                : 'border-white/[0.08]'
+                            }`}
+                          >
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <span
+                                aria-hidden="true"
+                                className={`w-7 h-7 rounded-lg border font-mono text-[11px] font-semibold tabular-nums flex items-center justify-center shrink-0 mt-0.5 ${
+                                  step.completed
+                                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400'
+                                    : step.isActive
+                                      ? 'bg-[#F59E0B]/15 border-[#F59E0B]/40 text-[#F59E0B]'
+                                      : 'bg-[#0B0D10] border-white/[0.08] text-[#71717A]'
+                                }`}
+                              >
+                                {step.completed ? (
+                                  <Check className="w-3.5 h-3.5" />
+                                ) : (
+                                  step.stepNumber
+                                )}
+                              </span>
+
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <h3 className="text-xs font-semibold text-[#F8FAFC] break-words">
+                                    {step.stepNumber} · {step.title}
+                                  </h3>
+                                  {step.completed && (
+                                    <span className="font-mono text-[10px] uppercase tracking-wider text-emerald-400 shrink-0">
+                                      Done
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-[#A1A1AA] leading-relaxed break-words">
+                                  {step.description}
+                                </p>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              data-testid={testId}
+                              onClick={() => runStepAndCollapse(step.id)}
+                              className={`shrink-0 self-start sm:self-center text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                                step.isActive
+                                  ? 'bg-[#F59E0B] text-[#0B0D10] font-semibold hover:opacity-90'
+                                  : step.completed
+                                    ? 'border border-white/[0.08] bg-[#0B0D10] text-[#D4D4D8] hover:border-white/[0.2]'
+                                    : 'border border-white/[0.1] bg-[#0B0D10] text-[#F8FAFC] hover:border-[#F59E0B]/45'
+                              }`}
+                            >
+                              {step.actionLabel}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between pt-1 text-xs text-[#8D99A6]">
+                    <button
+                      type="button"
+                      data-testid="first-video-hide-details-btn"
+                      onClick={() => setIsExpanded(false)}
+                      className="hover:text-[#F8FAFC] transition-colors cursor-pointer"
+                    >
+                      Hide details
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="first-video-dismiss-footer-btn"
+                      onClick={() => {
+                        setIsExpanded(false);
+                        onDismissChecklist();
+                      }}
+                      className="hover:text-[#F8FAFC] transition-colors cursor-pointer"
+                    >
+                      Dismiss guide
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       </div>
     );

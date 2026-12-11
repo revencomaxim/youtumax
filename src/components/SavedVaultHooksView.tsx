@@ -239,7 +239,7 @@ export const SavedVaultHooksView: React.FC<SavedVaultHooksViewProps> = ({
       )}
 
       {activeTab === 'reels' && (
-        <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-3 pb-[calc(24px+env(safe-area-inset-bottom))] sm:py-5 min-w-0 overflow-x-hidden">
           <ReelsResearchFeedView
             initialMode="vault"
             userId={user?.uid || 'local-user'}
@@ -254,7 +254,7 @@ export const SavedVaultHooksView: React.FC<SavedVaultHooksViewProps> = ({
       )}
 
       {activeTab === 'hooks' && (
-        <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-3 pb-[calc(24px+env(safe-area-inset-bottom))] sm:py-5 min-w-0 overflow-x-hidden">
           <VaultHookBankView
             userId={user?.uid || 'local-user'}
             defaultProductionFormat="cinematic_visual"

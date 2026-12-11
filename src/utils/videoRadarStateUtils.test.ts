@@ -2,10 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canAutoTriggerSearchLoadMore,
+  computeReelNicheMatchScore,
+  countActiveVideoRadarFilters,
   createInitialRadarControllerState,
+  extractCreatorNicheKeywords,
   formatSearchSourceBannerText,
   mergeDeduplicatedReels,
   normalizeRadarSortOption,
+  normalizeVideoRadarFeedMode,
   reduceExitSearchState,
   reduceFilterChangeState,
   reduceSearchSubmitState,
@@ -13,6 +17,7 @@ import {
   shouldRenderVideoRadarSkeletons,
   sortSearchReels,
   toSearchApiSortParam,
+  type ActiveVideoRadarFilterState,
 } from './videoRadarStateUtils.ts';
 
 describe('videoRadarStateUtils', () => {
@@ -188,4 +193,127 @@ describe('videoRadarStateUtils', () => {
       true
     );
   });
+
+  it('counts non-default VideoRadar filters accurately and drops to 0 on reset', () => {
+    const defaults: ActiveVideoRadarFilterState = {
+      activeNicheLabel: '',
+      minViews: '25000',
+      universalScope: 'auto',
+      sortBy: 'fresh_mix',
+      selectedChannelsCount: 0,
+      minOutlier: '',
+      maxOutlier: '',
+      maxViews: '',
+      minEngagement: '',
+      maxEngagement: '',
+      postedWithinDays: '',
+      keywordInput: '',
+    };
+
+    assert.equal(countActiveVideoRadarFilters(defaults), 0);
+    assert.equal(
+      countActiveVideoRadarFilters({ ...defaults, activeNicheLabel: 'Color Grading' }),
+      1
+    );
+    assert.equal(
+      countActiveVideoRadarFilters({ ...defaults, minViews: '100000' }),
+      1
+    );
+    assert.equal(
+      countActiveVideoRadarFilters({ ...defaults, minViews: '' }),
+      1
+    );
+    assert.equal(
+      countActiveVideoRadarFilters({ ...defaults, universalScope: 'creator' }),
+      1
+    );
+    assert.equal(
+      countActiveVideoRadarFilters({ ...defaults, sortBy: 'views' }),
+      1
+    );
+    assert.equal(
+      countActiveVideoRadarFilters({
+        ...defaults,
+        activeNicheLabel: 'Filmmaking',
+        minViews: '500000',
+        universalScope: 'hashtag',
+        sortBy: 'outlier_score',
+        selectedChannelsCount: 2,
+        minOutlier: '2',
+        maxViews: '2000000',
+        minEngagement: '3.5',
+        postedWithinDays: 30,
+        keywordInput: 'lighting',
+      }),
+      11
+    );
+  });
+
+  it('normalizes VideoRadar feed mode cleanly between discover and for_you', () => {
+    assert.equal(normalizeVideoRadarFeedMode('discover'), 'discover');
+    assert.equal(normalizeVideoRadarFeedMode(''), 'discover');
+    assert.equal(normalizeVideoRadarFeedMode(undefined), 'discover');
+    assert.equal(normalizeVideoRadarFeedMode('for_you'), 'for_you');
+    assert.equal(normalizeVideoRadarFeedMode('for-you'), 'for_you');
+    assert.equal(normalizeVideoRadarFeedMode('tracked'), 'for_you');
+  });
+
+  it('extracts deduplicated Creator DNA niche and custom niche keywords for VideoRadar prioritization', () => {
+    const keywords = extractCreatorNicheKeywords({
+      niche: 'Fitness & Performance + Filmmaking',
+      niches: ['Filmmaking', 'Color Grading'],
+      customNiches: ['Hybrid Athlete Cinema'],
+      radarProfile: {
+        nicheLabel: 'Fitness & Filmmaking',
+        nicheKey: 'fitness_filmmaking',
+        interestTags: ['hybrid_athlete', 'color_grading'],
+      },
+    });
+
+    assert.ok(keywords.includes('Hybrid Athlete Cinema'));
+    assert.ok(keywords.includes('Filmmaking'));
+    assert.ok(keywords.includes('Color Grading'));
+    assert.ok(keywords.includes('hybrid athlete'));
+    // Deduplicated case-insensitively
+    const lowerSet = new Set(keywords.map((k) => k.toLowerCase()));
+    assert.equal(lowerSet.size, keywords.length);
+  });
+
+  it('scores niche-matching and custom-niche reels strictly above off-niche global reels', () => {
+    const criteria = {
+      canonicalNicheKey: 'specialty_coffee',
+      nicheMatchTags: ['specialty_coffee', 'espresso'],
+      nicheKeywords: ['pour over', 'espresso dialing', 'specialty coffee'],
+    };
+
+    const exactTagScore = computeReelNicheMatchScore(
+      {
+        title: 'Dialing in light roast espresso',
+        caption: 'Morning cafe workflow',
+        niche_tags: ['specialty_coffee'],
+      },
+      criteria
+    );
+    const customPhraseScore = computeReelNicheMatchScore(
+      {
+        title: 'My 3-minute pour over technique',
+        caption: 'Clean extraction every morning',
+        niche_tags: ['lifestyle'],
+      },
+      criteria
+    );
+    const offNicheScore = computeReelNicheMatchScore(
+      {
+        title: 'Top 5 crypto wallet tips',
+        caption: 'DeFi portfolio breakdown',
+        niche_tags: ['crypto'],
+      },
+      criteria
+    );
+
+    assert.ok(exactTagScore > customPhraseScore);
+    assert.ok(customPhraseScore > 0);
+    assert.equal(offNicheScore, 0);
+  });
 });
+

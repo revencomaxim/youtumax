@@ -17,6 +17,11 @@ export type CreatorNichePresetId =
   | 'saas'
   | 'education'
   | 'filmmaking'
+  | 'finance'
+  | 'lifestyle'
+  | 'tech_ai'
+  | 'design'
+  | 'productivity'
   | 'custom';
 
 export type BusinessTypeId =
@@ -87,7 +92,14 @@ export interface CompiledAIContext {
   nichePresetId: CreatorNichePresetId;
   selectedNichePresetIds?: CreatorNichePresetId[];
   selectedNiches?: string[];
+  secondaryNiches?: string[];
   customNiches?: string[];
+  creatorStage?: string;
+  contentFormats?: string[];
+  voiceTones?: string[];
+  uniquePerspective?: string;
+  postingCadence?: string;
+  inspirationReferences?: string[];
   occupationsSkills?: string[];
   businessTypeLabel: string;
   businessModels?: string[];
@@ -139,8 +151,16 @@ export interface CreatorProfile {
   niche: string;
   nichePresetId: CreatorNichePresetId;
   niches?: string[];
+  secondaryNiches?: string[];
   selectedNichePresetIds?: CreatorNichePresetId[];
   customNiches?: string[];
+  creatorStage?: string;
+  contentFormats?: string[];
+  voiceTones?: string[];
+  uniquePerspective?: string;
+  postingCadence?: string;
+  inspirationReferences?: string[];
+  avoidedTopicsOrWords?: string[];
   occupationsSkills?: string[];
   businessType: BusinessTypeId;
   businessModels?: string[];
@@ -840,6 +860,456 @@ export const NICHE_PRESETS: readonly NichePresetMeta[] = [
     },
   },
   {
+    id: 'finance',
+    label: 'Personal Finance & Wealth',
+    shortLabel: 'Finance & Wealth',
+    description: 'Investing, cash-flow systems, tax strategy, budgeting, and wealth building.',
+    defaultAudience: 'Young professionals, founders, and earners building predictable long-term wealth.',
+    defaultOffer: 'Financial planning playbooks, investing newsletters, and wealth-building workshops.',
+    visualFraming: 'Crisp compound-interest charts, budget breakdown tables, real dollar comparisons, and simple whiteboard wealth frameworks.',
+    starterSparks: [
+      'Why saving $500 a month in the wrong account quietly costs you six figures over 20 years.',
+      'The 3-bucket cash-flow system that automates investing on payday.',
+      'Index funds vs. individual stocks: the honest math nobody shows beginners.',
+      '3 tax-advantaged moves high earners overlook before year-end.',
+      'How to audit recurring expenses in 10 minutes without giving up what you enjoy.',
+      'Why your emergency fund target changes completely when you are self-employed.',
+    ],
+    starterHookAngles: [
+      {
+        title: 'The Quiet Compounding Gap',
+        hookLine: 'Leaving cash in a standard savings account is quietly costing you tens of thousands.',
+        whyItWorks: 'Quantifies invisible financial drag in 2 seconds, sparking instant saves.',
+        visualIdea: 'Split-screen dollar counter comparing 0.4% vs. compounded index returns over 15 years.',
+      },
+      {
+        title: 'Payday Automation Blueprint',
+        hookLine: 'Stop budgeting with willpower—use this 3-account payday split instead.',
+        whyItWorks: 'Replaces guilt-heavy budgeting advice with a frictionless repeatable system.',
+        visualIdea: 'Simple 3-arrow flow chart routing income automatically into fixed, invest, and guilt-free buckets.',
+      },
+      {
+        title: 'Real-Number Myth Check',
+        hookLine: 'Skipping $5 coffee will not make you rich—fixing these two big levers will.',
+        whyItWorks: 'Contrarian financial realism attracts higher-trust, older viewers.',
+        visualIdea: 'Clean bar comparison showing housing + savings rate dwarfing small daily purchases.',
+      },
+    ],
+    starterScript: {
+      title: 'The 3-Account Payday System',
+      subtitle: 'Automate Wealth Without Spreadsheets',
+      category: 'Cash-Flow Systems',
+      goal: 'Show a simple 3-account payday routing system that removes budgeting friction and locks in consistent monthly investing.',
+      framingAndLighting: 'Clean desk-side talking head with crisp numerical graphic overlays and readable charts.',
+      bRollNeeded: 'Animated 3-bucket flow diagram showing automatic transfers on payday.',
+      beats: [
+        {
+          timeSegment: '0:00 – 0:04',
+          section: 'Visual Hook',
+          visualCue: 'Bold graphic crossing out complex spreadsheet and showing 3 clean accounts',
+          onScreenText: 'STOP TRACKING EVERY DOLLAR',
+          spokenScript: 'If you hate budgeting spreadsheets, automate your money with three accounts instead.',
+        },
+        {
+          timeSegment: '0:04 – 0:07',
+          section: 'Retention Hook',
+          visualCue: 'Quick punch-in with 3-step payday routing graphic',
+          onScreenText: 'THE 3-BUCKET SPLIT',
+          spokenScript: 'Set this up once on payday and your investing happens without willpower.',
+        },
+        {
+          timeSegment: '0:07 – 0:16',
+          section: 'Step 1',
+          visualCue: 'Bucket 1 icon showing rent, bills, and fixed essentials',
+          onScreenText: '1. FIXED ESSENTIALS',
+          spokenScript: 'First, route your fixed monthly bills into one dedicated checking account so essentials are always covered.',
+        },
+        {
+          timeSegment: '0:16 – 0:26',
+          section: 'Step 2',
+          visualCue: 'Bucket 2 arrow routing 15–20% automatically into index investing',
+          onScreenText: '2. AUTOMATED INVESTING',
+          spokenScript: 'Second, schedule an automatic transfer straight into your long-term investments the day you get paid.',
+        },
+        {
+          timeSegment: '0:26 – 0:35',
+          section: 'Step 3',
+          visualCue: 'Bucket 3 guilt-free spending card overlay',
+          onScreenText: '3. GUILT-FREE SPENDING',
+          spokenScript: 'Third, everything left over is yours to spend guilt-free because your future is already funded.',
+        },
+        {
+          timeSegment: '0:35 – 0:40',
+          section: 'Final CTA',
+          visualCue: 'Clean summary graphic of the 3 buckets',
+          onScreenText: 'SAVE BEFORE PAYDAY',
+          spokenScript: 'Save this setup before your next paycheck and follow for clear, no-hype money systems.',
+        },
+      ],
+      caption: 'Willpower fails. Automated cash-flow systems win.\n\n1. Dedicated account for fixed monthly bills.\n2. Automatic payday transfer into long-term investments.\n3. Spend what remains guilt-free.\n\nSave this before your next payday.',
+    },
+  },
+  {
+    id: 'lifestyle',
+    label: 'Lifestyle & Vlogs',
+    shortLabel: 'Lifestyle & Vlogs',
+    description: 'Day-in-the-life mini-vlogs, routines, travel, personal stories, and relatable culture.',
+    defaultAudience: 'Viewers drawn to authentic routines, visual storytelling, and grounded everyday inspiration.',
+    defaultOffer: 'Brand partnerships, lifestyle guides, curated recommendations, and community memberships.',
+    visualFraming: 'Natural-light day-in-the-life cuts, tactile everyday moments, clean voiceover narration, and rhythmic visual pacing.',
+    starterSparks: [
+      'A realistic 6am reset routine that actually fits a busy weekday.',
+      'Mini-vlog: what a slow, focused Sunday reset looks like in 35 seconds.',
+      '3 small lifestyle upgrades that made my week feel twice as calm.',
+      'Honest day-in-the-life working solo from home without the fake aesthetic.',
+      'The 15-minute evening habit that fixed my mornings completely.',
+      'Behind the scenes of balancing creative work, health, and real life.',
+    ],
+    starterHookAngles: [
+      {
+        title: 'Anti-Perfection Routine Vlog',
+        hookLine: 'Forget the 4am ice-bath routine—here is the 20-minute reset I actually stick to.',
+        whyItWorks: 'Relatable honesty cuts through performative lifestyle content and boosts completion rate.',
+        visualIdea: 'Quick rhythmic montage of coffee, desk reset, and notebook plan in natural morning light.',
+      },
+      {
+        title: 'Micro-Story Voiceover',
+        hookLine: 'One small habit changed how every single Monday feels for me.',
+        whyItWorks: 'Intimate storytelling draws viewers into the narrative arc immediately.',
+        visualIdea: 'Natural everyday B-roll with clean minimal on-screen captions synced to voiceover.',
+      },
+      {
+        title: 'Curated Upgrade List',
+        hookLine: 'Three under-$30 changes that quietly upgraded my entire daily routine.',
+        whyItWorks: 'High save-and-share utility wrapped in clean lifestyle aesthetics.',
+        visualIdea: 'Crisp close-up shots of each item in actual use with 2-second visual transitions.',
+      },
+    ],
+    starterScript: {
+      title: 'The Realistic 20-Minute Sunday Reset',
+      subtitle: 'Calm Week Mini-Vlog Framework',
+      category: 'Lifestyle Mini-Vlog',
+      goal: 'Share an authentic, relatable 20-minute Sunday reset routine that viewers save and replay for weekly inspiration.',
+      framingAndLighting: 'Natural window light, handheld or tripod everyday scenes with crisp ambient audio and calm voiceover.',
+      bRollNeeded: 'Quick 2-second clips: clearing desk, writing top 3 priorities, prepping coffee/water, stepping outside.',
+      beats: [
+        {
+          timeSegment: '0:00 – 0:04',
+          section: 'Visual Hook',
+          visualCue: 'Satisfying 2-second shot clearing cluttered desk into calm workspace',
+          onScreenText: 'MY 20-MINUTE SUNDAY RESET',
+          spokenScript: 'You do not need a three-hour Sunday reset—twenty minutes fixes almost the whole week.',
+        },
+        {
+          timeSegment: '0:04 – 0:07',
+          section: 'Retention Hook',
+          visualCue: 'Pouring water or coffee in soft afternoon light',
+          onScreenText: '3 SIMPLE STEPS',
+          spokenScript: 'Here are the only three things I do every Sunday night so Monday feels light.',
+        },
+        {
+          timeSegment: '0:07 – 0:16',
+          section: 'Step 1',
+          visualCue: 'Quick desk wipe and closing extra laptop tabs',
+          onScreenText: '1. RESET ONE SPACE',
+          spokenScript: 'First, clear just the one surface you wake up to—usually my desk and kitchen counter.',
+        },
+        {
+          timeSegment: '0:16 – 0:26',
+          section: 'Step 2',
+          visualCue: 'Writing 3 bullet points on a clean paper note',
+          onScreenText: '2. PICK 3 NON-NEGOTIABLES',
+          spokenScript: 'Second, write down the only three tasks that would make this week feel like a win.',
+        },
+        {
+          timeSegment: '0:26 – 0:35',
+          section: 'Step 3',
+          visualCue: 'Plugging phone across the room and laying out morning clothes',
+          onScreenText: '3. REMOVE MORNING FRICTION',
+          spokenScript: 'Third, prep tomorrow morning in two minutes so you start the day calm instead of rushed.',
+        },
+        {
+          timeSegment: '0:35 – 0:40',
+          section: 'Final CTA',
+          visualCue: 'Warm evening lamp shot with clean minimal end text',
+          onScreenText: 'SAVE FOR THIS SUNDAY',
+          spokenScript: 'Save this for Sunday night and tell me one tiny habit that keeps your week grounded.',
+        },
+      ],
+      caption: 'A calmer Monday starts with a realistic 20-minute Sunday reset.\n\n1. Clear the one space you see first.\n2. Write down your top 3 weekly wins.\n3. Remove morning friction the night before.\n\nSave this for this Sunday.',
+    },
+  },
+  {
+    id: 'tech_ai',
+    label: 'Tech & AI',
+    shortLabel: 'Tech & AI',
+    description: 'AI workflows, automation tools, coding demos, hardware reviews, and practical tech breakdowns.',
+    defaultAudience: 'Builders, creators, and knowledge workers using modern AI and tech tools to save hours every week.',
+    defaultOffer: 'AI workflow templates, automation playbooks, developer tools, and tech newsletters.',
+    visualFraming: 'Crisp screen-recordings with zoomed-in UI callouts, before/after workflow speed demos, and side-by-side prompt comparisons.',
+    starterSparks: [
+      'Stop using AI like Google—this 3-line prompt structure doubles output quality instantly.',
+      'Live demo: automating a 2-hour weekly workflow down to 90 seconds.',
+      '3 practical AI tools I actually use every day (and the hyped ones I deleted).',
+      'Why your AI outputs sound generic—and the exact context block that fixes it.',
+      'Building a complete mini-tool in under 5 minutes: honest workflow teardown.',
+      'The keyboard + automation stack saving me 6 hours every single week.',
+    ],
+    starterHookAngles: [
+      {
+        title: 'Live Speed-Up Demo',
+        hookLine: 'This 30-second AI workflow just replaced two hours of manual busywork.',
+        whyItWorks: 'Immediate time-saved proof hooks builders and operators in frame 1.',
+        visualIdea: 'Fast zoomed-in screen capture showing raw input transforming into finished output.',
+      },
+      {
+        title: 'Prompt Before/After Proof',
+        hookLine: 'Most people get robotic AI answers because they skip this one 10-word instruction.',
+        whyItWorks: 'Shows tangible side-by-side quality contrast viewers immediately want to save.',
+        visualIdea: 'Split-screen: generic robotic response on top vs. sharp specific output below.',
+      },
+      {
+        title: 'No-Hype Tool Audit',
+        hookLine: 'I tested 15 new AI tools this month—only two stayed in my daily workflow.',
+        whyItWorks: 'Filters out AI hype fatigue and positions the creator as a trusted practitioner.',
+        visualIdea: 'Clean stack checklist crossing off bloated tools and highlighting 2 real winners.',
+      },
+    ],
+    starterScript: {
+      title: 'Why Your AI Outputs Sound Generic',
+      subtitle: 'The 3-Part Context Lock Workflow',
+      category: 'AI Workflows',
+      goal: 'Demonstrate the exact 3-part prompt structure that turns generic AI replies into sharp, usable work.',
+      framingAndLighting: 'Crisp talking head paired with zoomed-in screen recordings highlighting exact prompt edits.',
+      bRollNeeded: 'Side-by-side screen recording showing vague prompt vs. structured context-locked prompt.',
+      beats: [
+        {
+          timeSegment: '0:00 – 0:04',
+          section: 'Visual Hook',
+          visualCue: 'Redline crossing out a generic robotic AI paragraph on screen',
+          onScreenText: 'FIX GENERIC AI OUTPUTS',
+          spokenScript: 'If your AI outputs still sound like a textbook, you are missing one three-line setup.',
+        },
+        {
+          timeSegment: '0:04 – 0:07',
+          section: 'Retention Hook',
+          visualCue: 'Zoomed-in prompt box highlighting 3 short blocks',
+          onScreenText: 'THE 3-LINE FIX',
+          spokenScript: 'Add these three lines before your ask and watch the quality jump immediately.',
+        },
+        {
+          timeSegment: '0:07 – 0:16',
+          section: 'Step 1',
+          visualCue: 'Screen overlay typing exact role + audience constraint',
+          onScreenText: '1. NAME THE EXACT READER',
+          spokenScript: 'First, tell it exactly who is reading this and what decision they are trying to make.',
+        },
+        {
+          timeSegment: '0:16 – 0:26',
+          section: 'Step 2',
+          visualCue: 'Pasting 2 short lines of real sample tone',
+          onScreenText: '2. PASTE ONE REAL EXAMPLE',
+          spokenScript: 'Second, paste two sentences of your own writing so it mirrors your real cadence instead of clichés.',
+        },
+        {
+          timeSegment: '0:26 – 0:35',
+          section: 'Step 3',
+          visualCue: 'Highlighting strict ban list + output format rules',
+          onScreenText: '3. SET HARD CONSTRAINTS',
+          spokenScript: 'Third, specify the exact length and ban filler phrases so every sentence carries real signal.',
+        },
+        {
+          timeSegment: '0:35 – 0:40',
+          section: 'Final CTA',
+          visualCue: 'Side-by-side final output comparison card',
+          onScreenText: 'SAVE THIS PROMPT FRAME',
+          spokenScript: 'Save this three-line template before your next session and follow for real AI workflows.',
+        },
+      ],
+      caption: 'Better AI results come from better constraints, not longer prompts.\n\n1. Name the exact reader and goal.\n2. Paste one real sample of your voice.\n3. Lock output length and ban filler.\n\nSave this before your next prompt.',
+    },
+  },
+  {
+    id: 'design',
+    label: 'Design & Creativity',
+    shortLabel: 'Design & Creative',
+    description: 'UI/UX, brand identity, typography, illustration, motion design, and visual taste.',
+    defaultAudience: 'Designers, creative directors, founders, and visual thinkers sharpening their craft and taste.',
+    defaultOffer: 'Design systems, brand identity studios, Figma templates, and creative direction retainers.',
+    visualFraming: 'Before/after design makeovers, grid and typography overlays, spacing/contrast breakdowns, and tactile studio shots.',
+    starterSparks: [
+      'Redesigning a cluttered landing page hero in 30 seconds (3 typography fixes).',
+      'Why amateur designs feel busy—and the 1 spacing rule senior designers use everywhere.',
+      'How to pair two fonts cleanly in under 60 seconds without guessing.',
+      'Color contrast mistake ruining 80% of dark-mode interfaces.',
+      'Breaking down why iconic minimal brands feel instantly expensive.',
+      'From rough sketch to finished brand mark: live 40-second process breakdown.',
+    ],
+    starterHookAngles: [
+      {
+        title: '30-Second Design Makeover',
+        hookLine: 'Watch how three tiny spacing tweaks make this layout look ten times cleaner.',
+        whyItWorks: 'Instant visual transformation hooks viewers visually even on mute.',
+        visualIdea: 'Live canvas makeover snapping elements onto a clean grid with before/after toggle.',
+      },
+      {
+        title: 'Typography Taste Rule',
+        hookLine: 'Most layouts fail before you even pick colors—it is your type hierarchy.',
+        whyItWorks: 'Teaches an actionable visual eye test that designers immediately bookmark.',
+        visualIdea: 'Side-by-side card contrasting flat uniform font weights vs. crisp size/weight contrast.',
+      },
+      {
+        title: 'Visual Deconstruction',
+        hookLine: 'Why this minimal brand feels effortless—let us turn on the hidden grid.',
+        whyItWorks: 'Reveals invisible craft behind recognizable work, building strong creative authority.',
+        visualIdea: 'Overlaying alignment guides, proportions, and focal hierarchy over a clean composition.',
+      },
+    ],
+    starterScript: {
+      title: '3 Spacing Fixes That Upgrade Any Layout',
+      subtitle: 'Instant Visual Hierarchy Makeover',
+      category: 'Design Craft',
+      goal: 'Demonstrate 3 concrete spacing and typography adjustments that instantly transform an amateur layout into studio-grade design.',
+      framingAndLighting: 'Clean screen-capture canvas paired with crisp voiceover or corner talking-head commentary.',
+      bRollNeeded: 'Live Figma/canvas recording toggling spacing, alignment grid, and font hierarchy before vs. after.',
+      beats: [
+        {
+          timeSegment: '0:00 – 0:04',
+          section: 'Visual Hook',
+          visualCue: 'Instant swipe wipe from cluttered card to crisp studio-grade layout',
+          onScreenText: 'BEFORE → AFTER IN 3 FIXES',
+          spokenScript: 'Same text, same colors—watch how three tiny spacing fixes completely change this layout.',
+        },
+        {
+          timeSegment: '0:04 – 0:07',
+          section: 'Retention Hook',
+          visualCue: 'Highlighting tight crowded padding in red',
+          onScreenText: 'FIX THE BREATHING ROOM',
+          spokenScript: 'Almost every cluttered design makes these exact three spacing mistakes.',
+        },
+        {
+          timeSegment: '0:07 – 0:16',
+          section: 'Step 1',
+          visualCue: 'Doubling outer card padding and snapping margins to 8px grid',
+          onScreenText: '1. DOUBLE OUTER PADDING',
+          spokenScript: 'First, give outer edges more breathing room than the gaps inside so the eye knows where the card ends.',
+        },
+        {
+          timeSegment: '0:16 – 0:26',
+          section: 'Step 2',
+          visualCue: 'Grouping heading closer to its subcopy while separating distinct sections',
+          onScreenText: '2. GROUP RELATED ITEMS',
+          spokenScript: 'Second, pull headlines closer to their own body text and push unrelated blocks further apart.',
+        },
+        {
+          timeSegment: '0:26 – 0:35',
+          section: 'Step 3',
+          visualCue: 'Dropping secondary label opacity and sharpening primary headline contrast',
+          onScreenText: '3. ONE CLEAR FOCAL POINT',
+          spokenScript: 'Third, quiet down secondary labels so one clear focal point leads the viewer immediately.',
+        },
+        {
+          timeSegment: '0:35 – 0:40',
+          section: 'Final CTA',
+          visualCue: 'Clean side-by-side before/after freeze frame',
+          onScreenText: 'SAVE FOR YOUR NEXT DESIGN',
+          spokenScript: 'Save this spacing checklist before your next layout and follow for practical design breakdowns.',
+        },
+      ],
+      caption: 'Clean design is mostly spacing and hierarchy.\n\n1. Generous outer padding.\n2. Tighter gaps inside related groups.\n3. One unmistakable focal point.\n\nSave this before your next layout.',
+    },
+  },
+  {
+    id: 'productivity',
+    label: 'Mindset & Productivity',
+    shortLabel: 'Mindset & Systems',
+    description: 'Deep work, focus systems, habits, mental clarity, time management, and high-agency execution.',
+    defaultAudience: 'Ambitious creators, builders, and busy professionals seeking calm focus and consistent execution.',
+    defaultOffer: 'Productivity systems, habit cohorts, Notion templates, and focus playbooks.',
+    visualFraming: 'Clean whiteboard frameworks, desk timer/notebook shots, crisp mental-model diagrams, and calm direct-to-camera delivery.',
+    starterSparks: [
+      'Why your 12-item to-do list guarantees procrastination (and the 1-3-1 fix).',
+      'The 90-minute morning focus block that outperforms an 8-hour distracted workday.',
+      'How to kill decision fatigue before 9am with one two-minute evening habit.',
+      'Busy vs. effective: the simple weekly audit that frees 10 hours.',
+      'Why motivation is unreliable—build an environment cue that starts work automatically.',
+      'The 5-minute rule for breaking perfectionism on hard creative tasks.',
+    ],
+    starterHookAngles: [
+      {
+        title: 'The Anti-Hustle Focus Reset',
+        hookLine: 'Working ten distracted hours will lose to ninety uninterrupted minutes every single day.',
+        whyItWorks: 'Resonates immediately with burned-out knowledge workers craving calm output.',
+        visualIdea: 'Simple timeline bar contrasting fragmented notifications vs. one clean 90-minute deep block.',
+      },
+      {
+        title: 'To-Do List Reality Check',
+        hookLine: 'If your daily list has twelve items on it, you do not have a plan—you have a wish list.',
+        whyItWorks: 'Sharp relatable callout that triggers instant self-recognition and saves.',
+        visualIdea: 'Crossing out 9 low-impact tasks on paper until only 1 high-leverage needle-mover remains.',
+      },
+      {
+        title: 'Frictionless Habit Trigger',
+        hookLine: 'Stop waiting to feel ready—shrink the start line down to two minutes.',
+        whyItWorks: 'Gives an actionable mental shift viewers can apply right after watching.',
+        visualIdea: 'Clean notebook sketch showing a tiny 2-minute entry step unlocking full momentum.',
+      },
+    ],
+    starterScript: {
+      title: 'Why 90 Focused Minutes Beats an 8-Hour Day',
+      subtitle: 'The Single Deep-Block Protocol',
+      category: 'Deep Work Systems',
+      goal: 'Explain how protecting one uninterrupted 90-minute morning block creates more meaningful progress than a full day of reactive multitasking.',
+      framingAndLighting: 'Calm eye-level talking head at a clean desk with simple notebook/diagram cutaways.',
+      bRollNeeded: 'Setting phone face-down in another room, opening one single doc, starting a 90-minute timer.',
+      beats: [
+        {
+          timeSegment: '0:00 – 0:04',
+          section: 'Visual Hook',
+          visualCue: 'Timeline graphic contrasting 8 fragmented hours vs. 1 solid 90-minute amber block',
+          onScreenText: '90 MINUTES > 8 HOURS',
+          spokenScript: 'Ninety uninterrupted minutes before checking messages will beat an eight-hour distracted workday.',
+        },
+        {
+          timeSegment: '0:04 – 0:07',
+          section: 'Retention Hook',
+          visualCue: 'Closing notifications and opening a single clean task',
+          onScreenText: 'THE 3-RULE PROTOCOL',
+          spokenScript: 'Here is the simple three-rule protocol that protects your best thinking every morning.',
+        },
+        {
+          timeSegment: '0:07 – 0:16',
+          section: 'Step 1',
+          visualCue: 'Writing one single priority on a sticky note the night before',
+          onScreenText: '1. DECIDE THE NIGHT BEFORE',
+          spokenScript: 'First, pick your one main task the night before so you never waste morning willpower deciding.',
+        },
+        {
+          timeSegment: '0:16 – 0:26',
+          section: 'Step 2',
+          visualCue: 'Placing phone out of reach and closing inbox tabs',
+          onScreenText: '2. CREATE BEFORE YOU REACT',
+          spokenScript: 'Second, zero inbox or feeds until the timer ends—create first, react second.',
+        },
+        {
+          timeSegment: '0:26 – 0:35',
+          section: 'Step 3',
+          visualCue: 'Checking off the single completed milestone calmly',
+          onScreenText: '3. STOP ON A CLEAR WIN',
+          spokenScript: 'Third, finish that one high-leverage output cleanly and everything else that day becomes a bonus.',
+        },
+        {
+          timeSegment: '0:35 – 0:40',
+          section: 'Final CTA',
+          visualCue: 'Clean desk summary frame',
+          onScreenText: 'TRY THIS TOMORROW MORNING',
+          spokenScript: 'Save this protocol for tomorrow morning and follow for calm, repeatable focus systems.',
+        },
+      ],
+      caption: 'You do not need more hours—you need one protected block.\n\n1. Pick your single priority the night before.\n2. Create for 90 minutes before checking messages.\n3. Lock the win before reactive work starts.\n\nSave this for tomorrow morning.',
+    },
+  },
+  {
     id: 'custom',
     label: 'Custom Niche',
     shortLabel: 'Custom',
@@ -1100,6 +1570,80 @@ export const SPEAKING_CADENCE_OPTIONS: ReadonlyArray<{
   },
 ];
 
+export const CREATOR_STAGE_OPTIONS: readonly string[] = [
+  'Just starting',
+  'Growing under 10K',
+  'Scaling 10K–100K',
+  'Established 100K+',
+];
+
+export const CONTENT_FORMAT_OPTIONS: readonly string[] = [
+  'Talking Head',
+  'Cinematic B-Roll',
+  'Voiceover / Faceless',
+  'Tutorials & Breakdowns',
+  'Mini-Vlogs / Day-in-the-Life',
+  'Storytelling Essays',
+  'Carousels',
+  'Interviews / Street',
+];
+
+export const ONBOARDING_VOICE_TONE_OPTIONS: readonly string[] = [
+  'Calm Authority',
+  'Direct & Punchy',
+  'Witty & Conversational',
+  'Raw & Documentary',
+  'Analytical & Deep',
+  'Story-Driven',
+  'High-Energy',
+  'Minimalist & Aesthetic',
+];
+
+export const ONBOARDING_POSTING_CADENCE_OPTIONS: readonly string[] = [
+  '1–2x / week',
+  '3–4x / week',
+  '5+ / week',
+  'Flexible',
+];
+
+/**
+ * Splits comma-, newline-, semicolon-, or pipe-separated free-text tag input,
+ * trims whitespace, strips unsafe control characters, deduplicates case-insensitively,
+ * and merges cleanly with any existing chips.
+ */
+export function parseCommaOrTagInput(
+  raw: string,
+  existing: readonly string[] = [],
+  maxItems = 16,
+  maxLen = 60
+): string[] {
+  const collected: string[] = [];
+  const seen = new Set<string>();
+  const pushClean = (val: string) => {
+    const cleaned = val
+      .replace(/[\u0000-\u001F\u007F<>]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLen);
+    if (cleaned.length < 2) return;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    collected.push(cleaned);
+  };
+
+  for (const item of existing) {
+    if (typeof item === 'string') pushClean(item);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    for (const part of raw.split(/[,;\n|•]+/)) {
+      pushClean(part);
+      if (collected.length >= maxItems) break;
+    }
+  }
+  return collected.slice(0, maxItems);
+}
+
 export function getNichePresetMeta(id?: string | null): NichePresetMeta {
   const found = NICHE_PRESETS.find((n) => n.id === id);
   return found ?? NICHE_PRESETS[NICHE_PRESETS.length - 1];
@@ -1116,13 +1660,28 @@ export function inferNichePresetId(rawNiche: string): CreatorNichePresetId {
   if (/\b(market|ads|copywrit|funnel|seo|brand|growth|agency|social media|sales)\b/.test(lower)) {
     return 'marketing';
   }
-  if (/\b(saas|software|startup|founder|b2b|tech|ai tool|product|business|entrepreneur)\b/.test(lower)) {
+  if (/\b(ai|artificial intelligence|llm|automation|coding|developer|programming|hardware|tech)\b/.test(lower)) {
+    return 'tech_ai';
+  }
+  if (/\b(saas|software|startup|founder|b2b|product|business|entrepreneur)\b/.test(lower)) {
     return 'saas';
   }
   if (/\b(fitness|gym|workout|lifting|strength|nutrition|coach|hypertrophy|running|health)\b/.test(lower)) {
     return 'fitness';
   }
-  if (/\b(educat|teach|study|tutor|language|course|learning|career|finance)\b/.test(lower)) {
+  if (/\b(finance|wealth|invest|stock|budget|money|tax|real estate|crypto|fire)\b/.test(lower)) {
+    return 'finance';
+  }
+  if (/\b(design|ui|ux|figma|typography|branding|illustration|graphic|creative direction)\b/.test(lower)) {
+    return 'design';
+  }
+  if (/\b(lifestyle|vlog|routine|travel|daily|aesthetic|fashion|home|food)\b/.test(lower)) {
+    return 'lifestyle';
+  }
+  if (/\b(mindset|productivity|habit|deep work|focus|time management|self improvement|discipline)\b/.test(lower)) {
+    return 'productivity';
+  }
+  if (/\b(educat|teach|study|tutor|language|course|learning|career)\b/.test(lower)) {
     return 'education';
   }
   if (/\b(film|cinema|camera|video|davinci|edit|lighting|lens|photo|director)\b/.test(lower)) {
@@ -1180,8 +1739,15 @@ export interface CompileContextInput {
   niche: string;
   nichePresetId?: CreatorNichePresetId;
   niches?: string[];
+  secondaryNiches?: string[];
   selectedNichePresetIds?: CreatorNichePresetId[];
   customNiches?: string[];
+  creatorStage?: string;
+  contentFormats?: string[];
+  voiceTones?: string[];
+  uniquePerspective?: string;
+  postingCadence?: string;
+  inspirationReferences?: string[];
   occupationsSkills?: string[];
   businessType: BusinessTypeId;
   businessModels?: string[];
@@ -1366,7 +1932,7 @@ export function resolveCombinedNicheSelection(input: {
           NICHE_PRESETS.some((p) => p.id === id && p.id !== 'custom')
         )
     )
-  ).slice(0, 5);
+  ).slice(0, 8);
 
   const customNiches = Array.from(
     new Set(
@@ -1375,7 +1941,7 @@ export function resolveCombinedNicheSelection(input: {
         .map((c) => c.trim().replace(/\s+/g, ' ').slice(0, 60))
         .filter((c) => c.length >= 2)
     )
-  ).slice(0, 5);
+  ).slice(0, 16);
 
   const presetLabels = validPresetIds.map((id) => getNichePresetMeta(id).label);
   const selectedNiches = [...presetLabels, ...customNiches];
@@ -1454,11 +2020,41 @@ export function compileCreatorAIContext(
       ? `Creators, learners, and buyers at the intersection of ${nicheSel.selectedNiches.join(' and ')}`
       : preset.defaultAudience);
   const offer = voiceStyle.coreOffer?.trim() || preset.defaultOffer;
-  const tones = normalizeStringArrayField(
-    input.brandVoices && input.brandVoices.length > 0 ? input.brandVoices : voiceStyle.toneAttributes,
+  const voiceTones = normalizeStringArrayField(
+    input.voiceTones && input.voiceTones.length > 0
+      ? input.voiceTones
+      : input.brandVoices && input.brandVoices.length > 0
+        ? input.brandVoices
+        : voiceStyle.toneAttributes,
     ['Direct & Zero-Fluff', 'Practical'],
     6,
     60
+  );
+  const tones = voiceTones;
+  const contentFormats = normalizeStringArrayField(input.contentFormats, undefined, 10, 60);
+  const secondaryNiches = normalizeStringArrayField(
+    input.secondaryNiches,
+    nicheSel.selectedNiches.slice(1),
+    12,
+    60
+  );
+  const creatorStage =
+    typeof input.creatorStage === 'string' && input.creatorStage.trim()
+      ? input.creatorStage.trim().slice(0, 60)
+      : undefined;
+  const uniquePerspective =
+    typeof input.uniquePerspective === 'string' && input.uniquePerspective.trim()
+      ? input.uniquePerspective.trim().slice(0, 420)
+      : undefined;
+  const postingCadence =
+    typeof input.postingCadence === 'string' && input.postingCadence.trim()
+      ? input.postingCadence.trim().slice(0, 60)
+      : input.weeklyCadence || WEEKLY_CADENCE_OPTIONS[1];
+  const inspirationReferences = normalizeStringArrayField(
+    input.inspirationReferences,
+    undefined,
+    12,
+    80
   );
   const cadence = voiceStyle.speakingCadence?.trim() || SPEAKING_CADENCE_OPTIONS[0].label;
   const avoidList =
@@ -1578,13 +2174,20 @@ export function compileCreatorAIContext(
     aiOverrides?.systemBrief?.trim() ||
     [
       `Creator: ${creatorHandle} | Niches / Industries: ${nicheLabel}`,
+      ...(secondaryNiches.length > 0 ? [`Secondary & Blend Niches: ${secondaryNiches.join(' · ')}`] : []),
+      ...(creatorStage ? [`Creator Stage: ${creatorStage}`] : []),
+      ...(contentFormats.length > 0 ? [`Primary Content Formats: ${contentFormats.join(' · ')}`] : []),
       ...(occupationsSkills.length > 0 ? [`Occupations & Skills: ${occupationsSkills.join(' · ')}`] : []),
       `Business Models: ${businessModelsLabel}`,
       `Strategic Synthesis: ${strategicBlendNarrative}`,
+      ...(uniquePerspective ? [`Unique Perspective & Edge: ${uniquePerspective}`] : []),
       `Audience: ${audience}`,
       `Core Offer: ${offer}`,
-      `Primary Growth Goal: ${goal.label} (Milestone: ${input.targetFollowersMilestone || 'Consistent Growth'}, Cadence: ${input.weeklyCadence || '3–4 posts / week'})`,
+      `Primary Growth Goal: ${goal.label} (Milestone: ${input.targetFollowersMilestone || 'Consistent Growth'}, Cadence: ${postingCadence})`,
       `Voice DNA: ${voiceDnaSummary}`,
+      ...(inspirationReferences.length > 0
+        ? [`Creative Style References (inspiration only): ${inspirationReferences.join(' · ')}`]
+        : []),
       `Active Bottleneck & Retention Rule (${bottleneck.label}): ${retentionRule}`,
       `Conversion CTA Playbook: ${ctaPlaybook}`,
       `Domain Visual Framing: ${visualFramingGuidance}`,
@@ -1602,14 +2205,21 @@ export function compileCreatorAIContext(
     nichePresetId: presetId,
     selectedNichePresetIds: nicheSel.selectedNichePresetIds,
     selectedNiches: nicheSel.selectedNiches,
+    ...(secondaryNiches.length > 0 ? { secondaryNiches } : {}),
     customNiches: nicheSel.customNiches,
+    ...(creatorStage ? { creatorStage } : {}),
+    ...(contentFormats.length > 0 ? { contentFormats } : {}),
+    voiceTones,
+    ...(uniquePerspective ? { uniquePerspective } : {}),
+    postingCadence,
+    ...(inspirationReferences.length > 0 ? { inspirationReferences } : {}),
     occupationsSkills,
     businessTypeLabel: businessModelsLabel,
     businessModels,
     brandVoices: tones,
     primaryGoalLabel: goal.label,
     targetMilestone: input.targetFollowersMilestone || FOLLOWER_MILESTONE_OPTIONS[0],
-    weeklyCadence: input.weeklyCadence || WEEKLY_CADENCE_OPTIONS[1],
+    weeklyCadence: postingCadence,
     bottleneckLabel: bottleneck.label,
     strategicBlendNarrative,
     positioningStatement,
@@ -1645,15 +2255,22 @@ export function buildGlobalCreatorContextBlock(
       niche: profile?.niche || 'Creator Content',
       nichePresetId: profile?.nichePresetId,
       niches: profile?.niches,
+      secondaryNiches: profile?.secondaryNiches,
       selectedNichePresetIds: profile?.selectedNichePresetIds,
       customNiches: profile?.customNiches,
+      creatorStage: profile?.creatorStage,
+      contentFormats: profile?.contentFormats,
+      voiceTones: profile?.voiceTones,
+      uniquePerspective: profile?.uniquePerspective,
+      postingCadence: profile?.postingCadence,
+      inspirationReferences: profile?.inspirationReferences,
       occupationsSkills: profile?.occupationsSkills,
       businessType: profile?.businessType || 'solo-creator',
       businessModels: profile?.businessModels,
       brandVoices: profile?.brandVoices,
       primaryGrowthObjective: profile?.primaryGrowthObjective || 'followers-subscribers',
       targetFollowersMilestone: profile?.targetFollowersMilestone || FOLLOWER_MILESTONE_OPTIONS[0],
-      weeklyCadence: profile?.weeklyCadence || WEEKLY_CADENCE_OPTIONS[1],
+      weeklyCadence: profile?.postingCadence || profile?.weeklyCadence || WEEKLY_CADENCE_OPTIONS[1],
       brandVoiceStyle: profile?.brandVoiceStyle || {
         toneAttributes: ['Direct & Zero-Fluff'],
         speakingCadence: SPEAKING_CADENCE_OPTIONS[0].label,
@@ -1678,6 +2295,23 @@ export function buildGlobalCreatorContextBlock(
       : [];
   const skillsList = Array.isArray(ctx.occupationsSkills) ? ctx.occupationsSkills : [];
   const modelsList = Array.isArray(ctx.businessModels) ? ctx.businessModels : [];
+  const contentFormatsList = Array.isArray(profile?.contentFormats) && profile.contentFormats.length > 0
+    ? profile.contentFormats
+    : Array.isArray(ctx.contentFormats)
+      ? ctx.contentFormats
+      : [];
+  const voiceTonesList = Array.isArray(profile?.voiceTones) && profile.voiceTones.length > 0
+    ? profile.voiceTones
+    : Array.isArray(ctx.voiceTones)
+      ? ctx.voiceTones
+      : [];
+  const creatorStageText = profile?.creatorStage || ctx.creatorStage || '';
+  const uniquePerspectiveText = profile?.uniquePerspective || ctx.uniquePerspective || '';
+  const inspirationRefsList = Array.isArray(profile?.inspirationReferences) && profile.inspirationReferences.length > 0
+    ? profile.inspirationReferences
+    : Array.isArray(ctx.inspirationReferences)
+      ? ctx.inspirationReferences
+      : [];
   const provenHooks = Array.isArray(ctx.provenHooks) ? ctx.provenHooks : [];
   const triggers = Array.isArray(ctx.audienceTriggers) ? ctx.audienceTriggers : [];
 
@@ -1705,13 +2339,20 @@ export function buildGlobalCreatorContextBlock(
     '=== CALIBRATED CREATOR AI CONTEXT (ALWAYS OBEY) ===',
     `Creator Handle: ${ctx.creatorHandle}`,
     `Niches / Industries: ${ctx.nicheLabel}`,
+    creatorStageText ? `Creator Stage: ${creatorStageText}` : '',
+    contentFormatsList.length > 0 ? `Primary Content Formats: ${contentFormatsList.join(' · ')}` : '',
+    voiceTonesList.length > 0 ? `Voice & Tone Lock: ${voiceTonesList.join(' · ')}` : '',
+    uniquePerspectiveText ? `Unique Perspective & Edge: ${uniquePerspectiveText}` : '',
     skillsList.length > 0 ? `Occupations & Skills: ${skillsList.join(' · ')}` : '',
     `Business Models: ${modelsList.length > 0 ? modelsList.join(' · ') : ctx.businessTypeLabel}`,
     ctx.strategicBlendNarrative ? `Unified Strategic Blend: ${ctx.strategicBlendNarrative}` : '',
     multiNicheRule,
     `Positioning: ${ctx.positioningStatement}`,
     `Voice DNA & Cadence: ${ctx.voiceDnaSummary}`,
-    `Active Growth Objective: ${ctx.primaryGoalLabel} | Target: ${ctx.targetMilestone} | Cadence: ${ctx.weeklyCadence}`,
+    `Active Growth Objective: ${ctx.primaryGoalLabel} | Target: ${ctx.targetMilestone} | Cadence: ${profile?.postingCadence || ctx.postingCadence || ctx.weeklyCadence}`,
+    inspirationRefsList.length > 0
+      ? `Creative Style References (style & pacing context only): ${inspirationRefsList.join(' · ')}`
+      : '',
     `Priority Retention Rule (${ctx.bottleneckLabel}): ${ctx.retentionRule}`,
     `Conversion CTA Playbook: ${ctx.ctaPlaybook}`,
     `Domain Visual Framing Guidance: ${ctx.visualFramingGuidance}`,
@@ -2336,7 +2977,49 @@ export function sanitizeCreatorProfilePayload(raw: unknown): CreatorProfile {
     selectedNichePresetIds: rawSelectedIds,
     customNiches: rawCustomNiches,
   });
-  const niches = normalizeStringArrayField(obj.niches, nicheSel.selectedNiches, 8, 60);
+  const niches = normalizeStringArrayField(obj.niches, nicheSel.selectedNiches, 20, 60);
+  const secondaryNiches = normalizeStringArrayField(
+    obj.secondaryNiches ?? rawAiContext?.secondaryNiches,
+    niches.slice(1),
+    16,
+    60
+  );
+  const creatorStage =
+    typeof obj.creatorStage === 'string' && obj.creatorStage.trim()
+      ? obj.creatorStage.trim().slice(0, 60)
+      : typeof rawAiContext?.creatorStage === 'string' && rawAiContext.creatorStage.trim()
+        ? rawAiContext.creatorStage.trim().slice(0, 60)
+        : undefined;
+  const contentFormats = normalizeStringArrayField(
+    obj.contentFormats ?? rawAiContext?.contentFormats,
+    undefined,
+    10,
+    60
+  );
+  const uniquePerspective =
+    typeof obj.uniquePerspective === 'string' && obj.uniquePerspective.trim()
+      ? obj.uniquePerspective.trim().slice(0, 420)
+      : typeof rawAiContext?.uniquePerspective === 'string' && rawAiContext.uniquePerspective.trim()
+        ? rawAiContext.uniquePerspective.trim().slice(0, 420)
+        : undefined;
+  const postingCadence =
+    typeof obj.postingCadence === 'string' && obj.postingCadence.trim()
+      ? obj.postingCadence.trim().slice(0, 60)
+      : typeof rawAiContext?.postingCadence === 'string' && rawAiContext.postingCadence.trim()
+        ? rawAiContext.postingCadence.trim().slice(0, 60)
+        : undefined;
+  const inspirationReferences = normalizeStringArrayField(
+    obj.inspirationReferences ?? rawAiContext?.inspirationReferences,
+    undefined,
+    12,
+    80
+  );
+  const avoidedTopicsOrWords = normalizeStringArrayField(
+    obj.avoidedTopicsOrWords,
+    undefined,
+    24,
+    60
+  );
 
   const occupationsSkills = normalizeStringArrayField(
     obj.occupationsSkills ?? rawAiContext?.occupationsSkills,
@@ -2384,8 +3067,14 @@ export function sanitizeCreatorProfilePayload(raw: unknown): CreatorProfile {
       : {};
 
   const normalizedVoices = normalizeStringArrayField(
-    obj.brandVoices ?? rawVoice.toneAttributes ?? rawAiContext?.brandVoices,
+    obj.voiceTones ?? obj.brandVoices ?? rawVoice.toneAttributes ?? rawAiContext?.voiceTones ?? rawAiContext?.brandVoices,
     ['Direct & Zero-Fluff'],
+    6,
+    60
+  );
+  const voiceTones = normalizeStringArrayField(
+    obj.voiceTones ?? rawAiContext?.voiceTones,
+    undefined,
     6,
     60
   );
@@ -2453,15 +3142,22 @@ export function sanitizeCreatorProfilePayload(raw: unknown): CreatorProfile {
       niche: nicheSel.combinedLabel,
       nichePresetId: nicheSel.primaryPresetId,
       niches,
+      secondaryNiches,
       selectedNichePresetIds: nicheSel.selectedNichePresetIds,
       customNiches: nicheSel.customNiches,
+      creatorStage,
+      contentFormats,
+      voiceTones: voiceTones.length > 0 ? voiceTones : normalizedVoices,
+      uniquePerspective,
+      postingCadence: postingCadence || weeklyCadence,
+      inspirationReferences,
       occupationsSkills,
       businessType,
       businessModels,
       brandVoices: normalizedVoices,
       primaryGrowthObjective,
       targetFollowersMilestone,
-      weeklyCadence,
+      weeklyCadence: postingCadence || weeklyCadence,
       brandVoiceStyle,
       currentBottleneck,
       analyzedLinks,
@@ -2575,15 +3271,23 @@ export function sanitizeCreatorProfilePayload(raw: unknown): CreatorProfile {
     niche: nicheSel.combinedLabel,
     nichePresetId: nicheSel.primaryPresetId,
     niches,
+    ...(secondaryNiches.length > 0 ? { secondaryNiches } : {}),
     selectedNichePresetIds: nicheSel.selectedNichePresetIds,
     customNiches: nicheSel.customNiches,
+    ...(creatorStage ? { creatorStage } : {}),
+    ...(contentFormats.length > 0 ? { contentFormats } : {}),
+    ...(voiceTones.length > 0 ? { voiceTones } : {}),
+    ...(uniquePerspective ? { uniquePerspective } : {}),
+    ...(postingCadence ? { postingCadence } : {}),
+    ...(inspirationReferences.length > 0 ? { inspirationReferences } : {}),
+    ...(avoidedTopicsOrWords.length > 0 ? { avoidedTopicsOrWords } : {}),
     occupationsSkills,
     businessType,
     businessModels,
     brandVoices: normalizedVoices,
     primaryGrowthObjective,
     targetFollowersMilestone,
-    weeklyCadence,
+    weeklyCadence: postingCadence || weeklyCadence,
     brandVoiceStyle,
     currentBottleneck,
     analyzedLinks,
@@ -2648,9 +3352,26 @@ export function encodeCreatorContextHeader(aiContext: CompiledAIContext | null |
       creatorHandle: aiContext.creatorHandle,
       nicheLabel: aiContext.nicheLabel,
       nichePresetId: aiContext.nichePresetId,
-      selectedNichePresetIds: (aiContext.selectedNichePresetIds || []).slice(0, 5),
-      selectedNiches: (aiContext.selectedNiches || []).slice(0, 6),
-      customNiches: (aiContext.customNiches || []).slice(0, 5),
+      selectedNichePresetIds: (aiContext.selectedNichePresetIds || []).slice(0, 8),
+      selectedNiches: (aiContext.selectedNiches || []).slice(0, 10),
+      ...(Array.isArray(aiContext.secondaryNiches) && aiContext.secondaryNiches.length > 0
+        ? { secondaryNiches: aiContext.secondaryNiches.slice(0, 8) }
+        : {}),
+      customNiches: (aiContext.customNiches || []).slice(0, 12),
+      ...(aiContext.creatorStage ? { creatorStage: aiContext.creatorStage.slice(0, 60) } : {}),
+      ...(Array.isArray(aiContext.contentFormats) && aiContext.contentFormats.length > 0
+        ? { contentFormats: aiContext.contentFormats.slice(0, 8) }
+        : {}),
+      ...(Array.isArray(aiContext.voiceTones) && aiContext.voiceTones.length > 0
+        ? { voiceTones: aiContext.voiceTones.slice(0, 6) }
+        : {}),
+      ...(aiContext.uniquePerspective
+        ? { uniquePerspective: aiContext.uniquePerspective.slice(0, 260) }
+        : {}),
+      ...(aiContext.postingCadence ? { postingCadence: aiContext.postingCadence.slice(0, 60) } : {}),
+      ...(Array.isArray(aiContext.inspirationReferences) && aiContext.inspirationReferences.length > 0
+        ? { inspirationReferences: aiContext.inspirationReferences.slice(0, 8) }
+        : {}),
       occupationsSkills: (aiContext.occupationsSkills || []).slice(0, 6),
       businessTypeLabel: aiContext.businessTypeLabel,
       businessModels: (aiContext.businessModels || []).slice(0, 5),
@@ -2703,11 +3424,15 @@ export function decodeCreatorContextHeader(rawHeader: string | null | undefined)
         )
       : [presetId];
     const selectedNiches = Array.isArray(parsed.selectedNiches)
-      ? parsed.selectedNiches.filter((s): s is string => typeof s === 'string').slice(0, 6)
+      ? parsed.selectedNiches.filter((s): s is string => typeof s === 'string').slice(0, 12)
       : [String(parsed.nicheLabel).slice(0, 180)];
     const customNiches = Array.isArray(parsed.customNiches)
-      ? parsed.customNiches.filter((s): s is string => typeof s === 'string').slice(0, 5)
+      ? parsed.customNiches.filter((s): s is string => typeof s === 'string').slice(0, 16)
       : [];
+    const secondaryNiches = normalizeStringArrayField(parsed.secondaryNiches, undefined, 12, 60);
+    const contentFormats = normalizeStringArrayField(parsed.contentFormats, undefined, 10, 60);
+    const voiceTones = normalizeStringArrayField(parsed.voiceTones, undefined, 6, 60);
+    const inspirationReferences = normalizeStringArrayField(parsed.inspirationReferences, undefined, 10, 80);
     return {
       version: 2,
       compiledAt: parsed.compiledAt || new Date().toISOString(),
@@ -2716,7 +3441,20 @@ export function decodeCreatorContextHeader(rawHeader: string | null | undefined)
       nichePresetId: presetId,
       selectedNichePresetIds,
       selectedNiches,
+      ...(secondaryNiches.length > 0 ? { secondaryNiches } : {}),
       customNiches,
+      ...(typeof parsed.creatorStage === 'string' && parsed.creatorStage.trim()
+        ? { creatorStage: parsed.creatorStage.trim().slice(0, 60) }
+        : {}),
+      ...(contentFormats.length > 0 ? { contentFormats } : {}),
+      ...(voiceTones.length > 0 ? { voiceTones } : {}),
+      ...(typeof parsed.uniquePerspective === 'string' && parsed.uniquePerspective.trim()
+        ? { uniquePerspective: parsed.uniquePerspective.trim().slice(0, 300) }
+        : {}),
+      ...(typeof parsed.postingCadence === 'string' && parsed.postingCadence.trim()
+        ? { postingCadence: parsed.postingCadence.trim().slice(0, 60) }
+        : {}),
+      ...(inspirationReferences.length > 0 ? { inspirationReferences } : {}),
       occupationsSkills: normalizeStringArrayField(parsed.occupationsSkills, undefined, 6, 60),
       businessTypeLabel: String(parsed.businessTypeLabel || 'Personal Brand / Creator').slice(0, 140),
       businessModels: normalizeStringArrayField(parsed.businessModels, parsed.businessTypeLabel, 5, 60),

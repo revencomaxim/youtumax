@@ -40,6 +40,7 @@ import { SoundsLibraryView } from './components/SoundsLibraryView';
 import type { GlobalAudioTrackRow } from './utils/audioLibraryUtils';
 import { WorkspacePlanUsageView } from './components/WorkspacePlanUsageView';
 import {
+  normalizeBrandIdentity,
   syncBrandIdentityToBrandProfile,
   type BrandIdentityProfile,
 } from './utils/brandDnaUtils';
@@ -52,6 +53,7 @@ import {
   type TypedAgentScriptPayload,
 } from './utils/agentScriptPipelineUtils';
 import { ChannelPerformanceView } from './components/ChannelPerformanceView';
+import { TrackedChannelsView } from './components/tracked/TrackedChannelsView';
 import { ScheduleFocusView } from './components/ScheduleFocusView';
 import {
   getLinkedAssets,
@@ -62,6 +64,12 @@ import {
 import { SavedVaultHooksView } from './components/SavedVaultHooksView';
 import { ProfileVoiceDnaView } from './components/ProfileVoiceDnaView';
 import { ReelNativePlayerModal } from './components/ReelNativePlayerModal';
+import { MinimizedReelFloatingPill } from './components/MinimizedReelFloatingPill';
+import {
+  registerVideoDetailsRestoreHandler,
+  resetMinimizedReelStoreForSignOut,
+  type MinimizedReelModalTab,
+} from './utils/minimizedReelModalStore';
 import { useSystemHealth } from './hooks/useSystemHealth';
 import {
   computeNextCardDropPosition,
@@ -98,6 +106,7 @@ import {
 } from './utils/aiClientUtils';
 import {
   loadStoredVoiceDna,
+  mergeOnboardingAvoidedWordsIntoVoiceDna,
   saveStoredVoiceDna,
   type VoiceDnaProfile,
 } from './utils/voiceDnaUtils';
@@ -117,6 +126,7 @@ import {
   type PulseOutlierInsight,
 } from './utils/copilotAgentUtils';
 import type { CopilotStructuredMutation } from './services/copilotCrossAppAgent';
+import { extractCreatorNicheKeywords } from './utils/videoRadarStateUtils';
 import {
   compressVideoFileClientSide,
   computeVideoFileSha256,
@@ -181,6 +191,7 @@ import {
 } from './components/ReelContextAttachModal';
 import { FilmingModeModal } from './components/FilmingModeModal';
 import { PipelineBoardSection } from './components/PipelineBoardSection';
+import type { PipelineCarouselStageId } from './utils/pipelineCarouselUtils';
 import { StudioSettingsModal } from './components/StudioSettingsModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import {
@@ -490,10 +501,14 @@ import {
   applyReelContextToPulseState,
   buildBoardNodeFromInstagramSuggestion,
   extractSharedInstagramHandle,
+  formatInstagramHandleDisplay,
+  isPlaceholderInstagramHandle,
   loadInstagramPulseState,
   mergeCachedEnrichedMetrics,
   mergeCloudReelContextsIntoPulseState,
   mergeDailyPulseResult,
+  normalizeInstagramHandle,
+  resolveSavedInstagramHandleFromProfile,
   saveInstagramPulseState,
   type CachedEnrichedMetricEntry,
   type InstagramBoardSuggestion,
@@ -879,6 +894,10 @@ export default function App() {
     'scripts' | 'brainstorm' | 'storyboard'
   >('scripts');
   const [pipelineMode, setPipelineMode] = useState<'shoot-board' | 'timeline'>('shoot-board');
+  const [pipelineFocusStage, setPipelineFocusStage] = useState<{
+    stage: PipelineCarouselStageId;
+    nonce: number;
+  } | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
     mapWorkspaceToLegacyTab(
@@ -928,6 +947,12 @@ export default function App() {
       setProductTourOpen(true);
     }
   }, []);
+
+  const [pinReelHighlightTick, setPinReelHighlightTick] = useState<number>(0);
+  const handlePinFirstReel = useCallback(() => {
+    handleSelectWorkspaceSubTab('discover', 'videoradar');
+    setPinReelHighlightTick((prev) => prev + 1);
+  }, [handleSelectWorkspaceSubTab]);
 
   // One-time dismissible "First Video" 3-step momentum checklist persisted in localStorage
   const [firstVideoChecklist, setFirstVideoChecklist] = useState<FirstVideoChecklistState>(() =>
@@ -1873,6 +1898,19 @@ export default function App() {
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [playingJumpReel, setPlayingJumpReel] = useState<GlobalReelItem | null>(null);
+  const [jumpReelRestoreState, setJumpReelRestoreState] = useState<{
+    tab: MinimizedReelModalTab;
+    scrollTop: number;
+  }>({ tab: 'breakdown', scrollTop: 0 });
+  useEffect(() => {
+    return registerVideoDetailsRestoreHandler('app-global', (snapshot) => {
+      setJumpReelRestoreState({
+        tab: snapshot.activeTab,
+        scrollTop: snapshot.savedScrollTop,
+      });
+      setPlayingJumpReel(snapshot.reel);
+    });
+  }, []);
   const [quickJumpReels, setQuickJumpReels] = useState<GlobalReelItem[]>([]);
   const [quickJumpCreators, setQuickJumpCreators] = useState<GlobalCreatorItem[]>([]);
   const [structuringScriptNotice, setStructuringScriptNotice] = useState<string | null>(null);
@@ -1997,6 +2035,7 @@ export default function App() {
   const creatorMemoryRef = useRef<CreatorMemoryStore>(creatorMemory);
   creatorMemoryRef.current = creatorMemory;
   const [cloudProfileHydrated, setCloudProfileHydrated] = useState<boolean>(false);
+  const [radarProfileRevision, setRadarProfileRevision] = useState<number>(0);
   const [onboardingForceOpen, setOnboardingForceOpen] = useState<boolean>(false);
   const [productTourOpen, setProductTourOpen] = useState<boolean>(false);
 
@@ -2107,6 +2146,14 @@ export default function App() {
           },
           updatedAt: new Date().toISOString(),
         };
+        try {
+          const identity = getActiveCalibrationIdentity();
+          if (hasResolvedOnboarding(updated)) {
+            saveCalibrationRecordToStorage(identity, updated);
+          }
+        } catch {
+          // ignore local calibration storage errors
+        }
         const activeUid = googleUserRef.current?.uid;
         if (activeUid) {
           saveCreatorProfileToCloud(activeUid, updated).catch(() => {});
@@ -2166,17 +2213,30 @@ export default function App() {
     creatorProfile,
   ]);
 
-  // Daily Instagram Pulse (once-per-day shared Instagram page analytics + reminders + board ideas)
+  // Daily Instagram Pulse (live ScrapeCreators sync on login/refresh + manual refresh)
   const [igPulseState, setIgPulseState] = useState<InstagramDailyPulseState>(() =>
     loadInstagramPulseState(extractSharedInstagramHandle(aiBoardBrands, activeAiBrandId))
   );
+  const igPulseStateRef = useRef(igPulseState);
+  igPulseStateRef.current = igPulseState;
   const [isSyncingIgPulse, setIsSyncingIgPulse] = useState(false);
   const [igPulseError, setIgPulseError] = useState<string | null>(null);
-  const igAutoSyncAttemptedRef = useRef(false);
-  const igHydratedBucketRef = useRef<string | null>(null);
+  const lastAutoSyncedSessionKeyRef = useRef<string | null>(null);
+  const igAutoSyncInFlightRef = useRef<boolean>(false);
+  const igPulseUserEditedHandleRef = useRef<boolean>(false);
   const cloudReelContextsRef = useRef<InstagramReelContextRecord[]>([]);
   const [boardPendingAttachInsight, setBoardPendingAttachInsight] =
     useState<PulseOutlierInsight | null>(null);
+
+  const savedCreatorIgHandle = useMemo(
+    () =>
+      resolveSavedInstagramHandleFromProfile({
+        creatorProfile,
+        aiBoardBrands,
+        activeAiBrandId,
+      }),
+    [creatorProfile, aiBoardBrands, activeAiBrandId]
+  );
 
   // External chat handoff (e.g. Video Analyzer -> MR Agent Chat)
   const [aiBoardExternalPrompt, setAiBoardExternalPrompt] = useState<{
@@ -2473,21 +2533,47 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
   }, []);
 
+  const activeAuthUid = googleUser?.uid || '';
+
+  useEffect(() => {
+    setQuickJumpReels([]);
+    setQuickJumpCreators([]);
+    setPlayingJumpReel(null);
+  }, [activeAuthUid]);
+
   useEffect(() => {
     if (!quickJumpOpen || quickJumpReels.length > 0) return;
     let cancelled = false;
     void aiFetch('/api/reels/feed?limit=24', { method: 'GET' })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { reels?: GlobalReelItem[]; creators?: GlobalCreatorItem[] } | null) => {
-        if (cancelled || !data) return;
-        if (Array.isArray(data.reels)) setQuickJumpReels(data.reels);
-        if (Array.isArray(data.creators)) setQuickJumpCreators(data.creators);
-      })
+      .then(
+        (
+          data: {
+            reels?: GlobalReelItem[];
+            creators?: GlobalCreatorItem[];
+            trackedHandles?: string[];
+          } | null
+        ) => {
+          if (cancelled || !data) return;
+          if (Array.isArray(data.reels)) setQuickJumpReels(data.reels);
+          const trackedSet = new Set(
+            (Array.isArray(data.trackedHandles) ? data.trackedHandles : [])
+              .map((h) => String(h || '').trim().replace(/^@+/, '').toLowerCase())
+              .filter(Boolean)
+          );
+          const scopedCreators = Array.isArray(data.creators)
+            ? data.creators.filter((c) =>
+                trackedSet.has(String(c.handle || '').trim().replace(/^@+/, '').toLowerCase())
+              )
+            : [];
+          setQuickJumpCreators(scopedCreators);
+        }
+      )
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [quickJumpOpen, quickJumpReels.length]);
+  }, [quickJumpOpen, quickJumpReels.length, activeAuthUid]);
 
   // Optional native browser notifications when opted-in and a reminder comes due
   useEffect(() => {
@@ -2765,6 +2851,9 @@ export default function App() {
     writePromise: Promise<void>,
     fallbackErrorMessage: string
   ) => {
+    const writeUid = googleUserRef.current?.uid || '';
+    if (!writeUid) return;
+
     const pendingSet = pendingUploadsRef.current[collectionKey];
     const countsMap = pendingUploadCountsRef.current[collectionKey];
     const unsyncedSet = unsyncedLocalIdsRef.current[collectionKey];
@@ -2776,11 +2865,13 @@ export default function App() {
     pendingSet.add(docId);
     writePromise
       .then(() => {
+        if (googleUserRef.current?.uid !== writeUid) return;
         unsyncedSet.delete(docId);
         syncPendingQueueToStorage();
         setCloudError(null);
       })
       .catch((err) => {
+        if (googleUserRef.current?.uid !== writeUid) return;
         unsyncedSet.add(docId);
         syncPendingQueueToStorage();
         reportCloudErr(err, fallbackErrorMessage);
@@ -3086,12 +3177,14 @@ export default function App() {
 
   useEffect(() => {
     const currentUser = googleUserRef.current;
-    if (!syncedUid || !currentUser || !currentUser.emailVerified) {
+    if (!syncedUid || !currentUser || !currentUser.emailVerified || currentUser.uid !== syncedUid) {
       workspaceSyncReadyRef.current = false;
+      setCloudError(null);
       return;
     }
     setCloudProfileHydrated(false);
 
+    let effectCancelled = false;
     const uid = syncedUid;
     workspaceSyncReadyRef.current = false;
     const initialDone: Record<SyncCollectionKey, boolean> = {
@@ -3119,11 +3212,16 @@ export default function App() {
 
     setCloudError(null);
     syncUserProfile(currentUser).catch((err) => {
-      setCloudError(err instanceof Error ? err.message : 'Cloud SQL profile sync error.');
+      if (!effectCancelled && googleUserRef.current?.uid === uid) {
+        setCloudError(err instanceof Error ? err.message : 'Cloud SQL profile sync error.');
+      }
     });
+
+    const isStaleSession = () => effectCancelled || googleUserRef.current?.uid !== uid;
 
     const unsub = subscribeToUserCloudData(uid, {
       onScripts: (cloudScripts) => {
+        if (isStaleSession()) return;
         let nextScripts: ScriptBlueprint[];
         if (!initialDone.scripts) {
           initialDone.scripts = true;
@@ -3167,6 +3265,7 @@ export default function App() {
         );
       },
       onStyles: (cloudStyles) => {
+        if (isStaleSession()) return;
         let customStyles: StyleDNA[];
         if (!initialDone.styles) {
           initialDone.styles = true;
@@ -3199,6 +3298,7 @@ export default function App() {
         setStyleProfiles([...BUILT_IN_STYLE_PROFILES, ...customStyles]);
       },
       onBrainstorms: (cloudSessions) => {
+        if (isStaleSession()) return;
         if (!initialDone.brainstorms) {
           initialDone.brainstorms = true;
           const { merged, toUpload } = mergeInitialSyncCollection(
@@ -3226,6 +3326,7 @@ export default function App() {
         }
       },
       onChats: (cloudThreads) => {
+        if (isStaleSession()) return;
         let nextThreads: ChatThread[];
         if (!initialDone.chats) {
           initialDone.chats = true;
@@ -3261,6 +3362,7 @@ export default function App() {
         );
       },
       onTracks: (cloudTracks) => {
+        if (isStaleSession()) return;
         const audioById = new Map(musicTracksRef.current.map((t) => [t.id, t.audioDataUrl]));
         let nextTracks: MusicTrackRecord[];
         if (!initialDone.tracks) {
@@ -3295,6 +3397,7 @@ export default function App() {
         );
       },
       onAnalyses: (cloudAnalyses) => {
+        if (isStaleSession()) return;
         let nextAnalyses: VideoAnalysisResult[];
         if (!initialDone.analyses) {
           initialDone.analyses = true;
@@ -3326,6 +3429,7 @@ export default function App() {
         );
       },
       onNotes: (cloudNotes) => {
+        if (isStaleSession()) return;
         if (!initialDone.notes) {
           initialDone.notes = true;
           const { merged, toUpload } = mergeInitialSyncCollection(
@@ -3353,6 +3457,7 @@ export default function App() {
         }
       },
       onCalendarTasks: (cloudTasks) => {
+        if (isStaleSession()) return;
         if (!initialDone.calendarTasks) {
           initialDone.calendarTasks = true;
           const { merged, toUpload } = mergeInitialSyncCollection(
@@ -3383,6 +3488,7 @@ export default function App() {
         }
       },
       onCarousels: (cloudDecks) => {
+        if (isStaleSession()) return;
         let nextDecks: CarouselDeck[];
         if (!initialDone.carousels) {
           initialDone.carousels = true;
@@ -3424,6 +3530,7 @@ export default function App() {
         );
       },
       onCarouselBlueprints: (cloudBlueprints) => {
+        if (isStaleSession()) return;
         if (!initialDone.carouselBlueprints) {
           initialDone.carouselBlueprints = true;
           const { merged, toUpload } = mergeInitialSyncCollection(
@@ -3451,6 +3558,7 @@ export default function App() {
         }
       },
       onCarouselStyleRefs: (cloudRefs) => {
+        if (isStaleSession()) return;
         if (!initialDone.carouselStyleRefs) {
           initialDone.carouselStyleRefs = true;
           const { merged, toUpload } = mergeInitialSyncCollection(
@@ -3478,6 +3586,7 @@ export default function App() {
         }
       },
       onSprints: (cloudSprints) => {
+        if (isStaleSession()) return;
         if (!initialDone.sprints) {
           initialDone.sprints = true;
           const { merged, toUpload } = mergeInitialSyncCollection(
@@ -3505,6 +3614,7 @@ export default function App() {
         }
       },
       onScriptLearnings: (cloudLearnings) => {
+        if (isStaleSession()) return;
         if (!initialDone.scriptLearnings) {
           initialDone.scriptLearnings = true;
           const { merged, toUpload } = mergeInitialSyncCollection(
@@ -3532,6 +3642,7 @@ export default function App() {
         }
       },
       onProductionBoards: (cloudBoards) => {
+        if (isStaleSession()) return;
         let nextBoards: ProductionBoard[];
         if (!initialDone.productionBoards) {
           initialDone.productionBoards = true;
@@ -3577,6 +3688,7 @@ export default function App() {
         );
       },
       onSceneLocations: (cloudLocations) => {
+        if (isStaleSession()) return;
         let nextLocations: SceneLocation[];
         if (!initialDone.sceneLocations) {
           initialDone.sceneLocations = true;
@@ -3613,6 +3725,7 @@ export default function App() {
         );
       },
       onScenePlans: (cloudPlans) => {
+        if (isStaleSession()) return;
         let nextPlans: ScenePlan[];
         if (!initialDone.scenePlans) {
           initialDone.scenePlans = true;
@@ -3651,6 +3764,7 @@ export default function App() {
         );
       },
       onBrandProfiles: (cloudBrands) => {
+        if (isStaleSession()) return;
         let nextBrands: BrandProfile[];
         if (!initialDone.brandProfiles) {
           initialDone.brandProfiles = true;
@@ -3690,6 +3804,7 @@ export default function App() {
         );
       },
       onAiBoards: (cloudBoards) => {
+        if (isStaleSession()) return;
         let nextBoards: AiBoard[];
         if (!initialDone.aiBoards) {
           initialDone.aiBoards = true;
@@ -3728,6 +3843,7 @@ export default function App() {
         );
       },
       onVaultItems: (cloudVault) => {
+        if (isStaleSession()) return;
         let nextVault: VaultItem[];
         if (!initialDone.vaultItems) {
           initialDone.vaultItems = true;
@@ -3762,6 +3878,7 @@ export default function App() {
         setAiBoardVault(nextVault.slice(0, 120).map(migrateLegacyVaultItem));
       },
       onWorkspaceSettings: (cloudSettings) => {
+        if (isStaleSession()) return;
         if (!initialDone.settings) {
           initialDone.settings = true;
           workspaceSyncReadyRef.current = true;
@@ -3899,6 +4016,7 @@ export default function App() {
         }
       },
       onCarouselPhotos: (cloudPhotos) => {
+        if (isStaleSession()) return;
         const nextMap = new Map<string, CarouselPhotoCloudRecord>();
         const idSet = new Set<string>();
         for (const p of cloudPhotos) {
@@ -3932,6 +4050,7 @@ export default function App() {
         }
       },
       onCreatorProfile: (cloudProfile) => {
+        if (isStaleSession()) return;
         setCloudProfileHydrated(true);
         const activeIdentity = getActiveCalibrationIdentity(currentUser, false);
         const localProfile = loadCalibrationRecordFromStorage(activeIdentity)?.profile || null;
@@ -3958,18 +4077,21 @@ export default function App() {
         }
       },
       onInstagramReelContexts: (records) => {
+        if (isStaleSession()) return;
         cloudReelContextsRef.current = records;
         if (records.length > 0) {
           setIgPulseState((prev) => mergeCloudReelContextsIntoPulseState(prev, records));
         }
       },
       onError: (err) => {
+        if (isStaleSession()) return;
         setCloudProfileHydrated(true);
         setCloudError(err.message);
       },
     });
 
     return () => {
+      effectCancelled = true;
       unsub();
     };
   }, [syncedUid, emailVerifiedTick, cloudSyncRetryTick]);
@@ -4396,7 +4518,11 @@ export default function App() {
           typeof window.matchMedia === 'function' &&
           window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         window.requestAnimationFrame(() => {
-          window.scrollTo({ top: 0, behavior: prefersReducedMotion ? 'auto' : 'smooth' });
+          const behavior = prefersReducedMotion ? 'auto' : 'smooth';
+          document
+            .querySelector<HTMLElement>('[data-workspace-scroll-container="true"]')
+            ?.scrollTo({ top: 0, behavior });
+          window.scrollTo({ top: 0, behavior });
         });
       }
       if (googleUser?.emailVerified) {
@@ -4839,6 +4965,7 @@ export default function App() {
         'cutline_ai_board_scouted_videos_v1',
         'cutline_mr_agent_studio_posts_v1',
         'cutline_ig_grid_refs_v1',
+        'youtumax_radar_topics_v1',
       ];
       secondaryKeys.forEach((k) => {
         try {
@@ -4848,6 +4975,9 @@ export default function App() {
         }
       });
     }
+    setQuickJumpReels([]);
+    setQuickJumpCreators([]);
+    setPlayingJumpReel(null);
     const starter = createStarterSavedScript();
     setSavedScripts([starter]);
     setActiveScriptId(starter.id);
@@ -4899,8 +5029,9 @@ export default function App() {
     setActiveAiSkillId(null);
     setIgPulseState(loadInstagramPulseState(extractSharedInstagramHandle([createDefaultOtterCrewBrand()], DEFAULT_OTTERCREW_BRAND_ID)));
     setIgPulseError(null);
-    igAutoSyncAttemptedRef.current = false;
-    igHydratedBucketRef.current = null;
+    lastAutoSyncedSessionKeyRef.current = null;
+    igAutoSyncInFlightRef.current = false;
+    igPulseUserEditedHandleRef.current = false;
     setLastActivity(null);
     setFilmingScriptId(null);
     setRepurposeError(null);
@@ -4930,12 +5061,52 @@ export default function App() {
   ) => {
     const wasRecalibrating = onboardingForceOpen;
     const activeIdentity = getActiveCalibrationIdentity();
-    const cleanProfile = stampProfileWithIdentity(
+    const rawCleanProfile = stampProfileWithIdentity(
       profile,
       activeIdentity,
       'completed',
       profile.onboardingCompletedAt || new Date().toISOString()
     );
+
+    // Append any onboarding avoided words cleanly to Voice DNA without re-locking defaults or clobbering bannedWordsCustomized
+    const mergedVoiceDna = mergeOnboardingAvoidedWordsIntoVoiceDna(
+      voiceDna,
+      rawCleanProfile.avoidedTopicsOrWords,
+      {
+        toneAndEnergy: (rawCleanProfile.voiceTones || rawCleanProfile.brandVoices || []).join(' · '),
+        uniquePerspective: rawCleanProfile.uniquePerspective,
+      }
+    );
+    if (mergedVoiceDna && mergedVoiceDna !== voiceDna) {
+      setVoiceDna(mergedVoiceDna);
+      setActiveVoiceDna(mergedVoiceDna);
+      saveStoredVoiceDna(mergedVoiceDna);
+    }
+
+    // Hydrate Brand Identity fields cleanly from newly captured onboarding perspective/audience/tone when missing or recalibrated
+    const existingBrandIdentity = rawCleanProfile.brandIdentity;
+    const nextBrandIdentity = normalizeBrandIdentity(
+      {
+        ...(existingBrandIdentity || {}),
+        ...(rawCleanProfile.brandVoiceStyle?.targetAudience
+          ? { targetAudience: rawCleanProfile.brandVoiceStyle.targetAudience }
+          : {}),
+        ...(rawCleanProfile.uniquePerspective
+          ? { positioning: rawCleanProfile.uniquePerspective }
+          : {}),
+        ...(rawCleanProfile.voiceTones && rawCleanProfile.voiceTones.length > 0
+          ? { toneOfVoice: rawCleanProfile.voiceTones.join(', ') }
+          : {}),
+      },
+      rawCleanProfile
+    );
+
+    const cleanProfile = sanitizeCreatorProfilePayload({
+      ...rawCleanProfile,
+      brandIdentity: nextBrandIdentity,
+      ...(mergedVoiceDna ? { voiceDna: mergedVoiceDna } : {}),
+    });
+
     setCreatorProfile(cleanProfile);
     setActiveCreatorAIContext(cleanProfile.aiContext);
     setOnboardingForceOpen(false);
@@ -5047,16 +5218,23 @@ export default function App() {
       updatedAt: nowIso,
     }));
 
-    // 7. Sync Instagram Pulse target URL if user entered an Instagram handle/URL
+    // 7. Sync Instagram Pulse target handle if user entered an Instagram handle/URL
     setIgPulseError(null);
-    if (cleanProfile.instagramUrl) {
+    const calibratedIgDisplay =
+      formatInstagramHandleDisplay(cleanProfile.instagramHandle || cleanProfile.instagramUrl) ||
+      cleanProfile.instagramUrl ||
+      '';
+    if (calibratedIgDisplay) {
+      igPulseUserEditedHandleRef.current = false;
+      lastAutoSyncedSessionKeyRef.current = null;
       setIgPulseState((prev) => ({
         ...prev,
-        instagramUrlOrHandle: cleanProfile.instagramUrl,
+        instagramUrlOrHandle: calibratedIgDisplay,
       }));
     }
 
     // 8. Kick off background VideoRadar analysis + DB-first warm-up, then run fresh ~2s DNA Transition Bridge into 01 Discover -> VideoRadar
+    setRadarProfileRevision((rev) => rev + 1);
     void runRadarProfileAnalysisAndBootstrap(cleanProfile).catch(() => {});
 
     updateFirstVideoChecklist({ dnaMapped: true });
@@ -5083,11 +5261,17 @@ export default function App() {
     const analyzePayload = {
       niche: targetProfile.niche || targetProfile.aiContext?.nicheLabel || '',
       niches: targetProfile.niches || [],
+      secondaryNiches: targetProfile.secondaryNiches || [],
       customNiches: targetProfile.customNiches || [],
+      contentFormats: targetProfile.contentFormats || [],
+      uniquePerspective: targetProfile.uniquePerspective || '',
       occupationsSkills: targetProfile.occupationsSkills || [],
       businessModels: targetProfile.businessModels || [],
       brandVoices:
-        targetProfile.brandVoices || targetProfile.brandVoiceStyle?.toneAttributes || [],
+        targetProfile.voiceTones ||
+        targetProfile.brandVoices ||
+        targetProfile.brandVoiceStyle?.toneAttributes ||
+        [],
       speakingCadence: targetProfile.brandVoiceStyle?.speakingCadence || '',
       targetAudience: targetProfile.brandVoiceStyle?.targetAudience || '',
       coreOffer: targetProfile.brandVoiceStyle?.coreOffer || '',
@@ -5141,6 +5325,7 @@ export default function App() {
       if (activeUid) {
         saveCreatorProfileToCloud(activeUid, updatedProfile).catch(() => {});
       }
+      setRadarProfileRevision((rev) => rev + 1);
     }
 
     const bootstrapRes = await aiFetch('/api/radar/bootstrap', {
@@ -5157,6 +5342,7 @@ export default function App() {
     if (!bootstrapRes.ok) {
       throw new Error(bootstrapData.error || 'Could not warm up VideoRadar library.');
     }
+    setRadarProfileRevision((rev) => rev + 1);
 
     return {
       nicheLabel: String(bootstrapData.nicheLabel || nicheLabel),
@@ -5183,10 +5369,16 @@ export default function App() {
       saveCreatorProfileToCloud(activeUid, stamped).catch(() => {});
     }
 
-    if (stamped.instagramUrl) {
+    const skippedIgDisplay =
+      formatInstagramHandleDisplay(stamped.instagramHandle || stamped.instagramUrl) ||
+      stamped.instagramUrl ||
+      '';
+    if (skippedIgDisplay) {
+      igPulseUserEditedHandleRef.current = false;
+      lastAutoSyncedSessionKeyRef.current = null;
       setIgPulseState((prev) => ({
         ...prev,
-        instagramUrlOrHandle: stamped.instagramUrl,
+        instagramUrlOrHandle: skippedIgDisplay,
       }));
     }
 
@@ -5262,6 +5454,7 @@ export default function App() {
         ? 'Your 30-minute guest test session has ended. Sign in with Google to save your work permanently.'
         : null
     );
+    resetMinimizedReelStoreForSignOut();
     resetWorkspaceToCleanStarter({ clearLocalStorage: true });
     try {
       await fetch('/api/auth/guest/logout', {
@@ -5413,6 +5606,7 @@ export default function App() {
     setCloudError(null);
     setVerificationStatusMessage(null);
     // Isolate local state so switching accounts on a shared phone/laptop never leaks previous drafts
+    resetMinimizedReelStoreForSignOut();
     resetWorkspaceToCleanStarter({ clearLocalStorage: true });
   };
 
@@ -6011,6 +6205,7 @@ export default function App() {
 
   // Daily Instagram Pulse sync & actions
   const handleChangeIgPulseUrl = (nextUrl: string) => {
+    igPulseUserEditedHandleRef.current = true;
     setIgPulseState((prev) => ({ ...prev, instagramUrlOrHandle: nextUrl }));
   };
 
@@ -6152,15 +6347,39 @@ export default function App() {
 
   const handleSyncInstagramPulse = async (
     overrideUrl?: string,
-    options?: { forceRefresh?: boolean }
+    options?: { forceRefresh?: boolean; lightweight?: boolean; trigger?: 'auto' | 'manual' }
   ) => {
-    if (isSyncingIgPulse) return;
-    const targetUrl = (overrideUrl || igPulseState.instagramUrlOrHandle || '').trim();
-    if (!targetUrl) return;
+    if (igAutoSyncInFlightRef.current) return;
+    const latestPulse = igPulseStateRef.current;
+    const rawTarget = (
+      overrideUrl ||
+      latestPulse.instagramUrlOrHandle ||
+      savedCreatorIgHandle ||
+      ''
+    ).trim();
+    if (!rawTarget || isPlaceholderInstagramHandle(rawTarget)) return;
+
+    const normalizedTarget = normalizeInstagramHandle(rawTarget);
+    const displayTarget = normalizedTarget ? `@${normalizedTarget}` : rawTarget;
+
+    if (options?.trigger !== 'auto') {
+      const activeSessionId =
+        syncedUid || googleUser?.uid || (guestSession && !googleUser ? 'guest' : '');
+      if (activeSessionId && normalizedTarget) {
+        lastAutoSyncedSessionKeyRef.current = `${activeSessionId}:${normalizedTarget}`;
+      }
+      setIgPulseState((prev) => ({
+        ...prev,
+        instagramUrlOrHandle: displayTarget,
+      }));
+    }
+
     if (igMetricsPollTimerRef.current) {
       window.clearTimeout(igMetricsPollTimerRef.current);
       igMetricsPollTimerRef.current = null;
     }
+
+    igAutoSyncInFlightRef.current = true;
     setIsSyncingIgPulse(true);
     setIgPulseError(null);
     try {
@@ -6170,15 +6389,17 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          instagramUrlOrHandle: targetUrl,
-          previousSnapshot: igPulseState.latestSnapshot,
-          manualVerifiedViews: igPulseState.manualVerifiedViews || {},
-          timelineWindow: igPulseState.timelineWindow || '30d',
+          instagramUrlOrHandle: normalizedTarget || rawTarget,
+          previousSnapshot: latestPulse.latestSnapshot,
+          previousAnalysis: latestPulse.latestAnalysis,
+          manualVerifiedViews: latestPulse.manualVerifiedViews || {},
+          timelineWindow: latestPulse.timelineWindow || '30d',
           brandName: activeBrand?.name || creatorProfile?.instagramHandle || 'Creator Studio',
           brandNiche: activeBrand?.niche || creatorProfile?.niche || 'Creator & Content Growth',
           brandVoiceSummary: activeBrand?.voiceSummary || '',
           todayDateKey,
           ultraEcoMode,
+          ...(options?.lightweight ? { lightweight: true } : {}),
           ...(options?.forceRefresh ? { forceRefresh: true } : {}),
         }),
       });
@@ -6198,7 +6419,7 @@ export default function App() {
         )
       );
 
-      // Distill new Bright Data top-performing / underperforming signals into Self-Cleaning Creator Memory
+      // Distill new top-performing / underperforming signals into Self-Cleaning Creator Memory
       const brightDataSignals = extractBrightDataSignalsForMemory({
         snapshot: data.snapshot,
         analysis: data.analysis,
@@ -6241,29 +6462,78 @@ export default function App() {
     } catch (err) {
       setIgPulseError(err instanceof Error ? err.message : 'Instagram sync failed.');
     } finally {
+      igAutoSyncInFlightRef.current = false;
       setIsSyncingIgPulse(false);
     }
   };
 
-  // On page load and when Firebase auth resolves: NEVER scrape Instagram — only read cached background-enriched DB metrics.
+  // Auto-populate My Channel Pulse handle cleanly once Creator DNA / profile hydrates
   useEffect(() => {
-    const authBucketKey = syncedUid || googleUser?.uid || '__guest__';
-    if (igAutoSyncAttemptedRef.current && igHydratedBucketRef.current === authBucketKey) {
+    if (!savedCreatorIgHandle || igPulseUserEditedHandleRef.current) return;
+    const currentRaw = (igPulseState.instagramUrlOrHandle || '').trim();
+    const currentNorm = isPlaceholderInstagramHandle(currentRaw)
+      ? ''
+      : normalizeInstagramHandle(currentRaw);
+    const savedNorm = normalizeInstagramHandle(savedCreatorIgHandle);
+    if (!savedNorm) return;
+
+    if (!currentNorm || (currentNorm === savedNorm && currentRaw !== savedCreatorIgHandle)) {
+      setIgPulseState((prev) => ({
+        ...prev,
+        instagramUrlOrHandle: savedCreatorIgHandle,
+      }));
+    }
+  }, [savedCreatorIgHandle, igPulseState.instagramUrlOrHandle]);
+
+  // Lightweight, non-blocking ScrapeCreators sync on every login & full browser refresh
+  // Guarded strictly via useRef against StrictMode double-fires and tab-switch refetches (NO 24h lockout).
+  useEffect(() => {
+    const activeSessionId =
+      syncedUid || googleUser?.uid || (guestSession && !googleUser ? 'guest' : '');
+    if (!activeSessionId) {
+      lastAutoSyncedSessionKeyRef.current = null;
       return;
     }
-    igAutoSyncAttemptedRef.current = true;
-    igHydratedBucketRef.current = authBucketKey;
-    const storedCodes = (igPulseState.latestSnapshot?.recentPosts || []).map((p) => p.shortcode);
-    const storedUsername = igPulseState.latestSnapshot?.username;
-    if (storedCodes.length > 0 || storedUsername) {
-      void hydrateCachedInstagramMetrics(storedCodes, storedUsername).then((pending: number) => {
-        if (pending > 0) {
-          startIgMetricsPolling(storedCodes, 4000, storedUsername);
-        }
-      });
+    if (!authReady || !guestChecked) return;
+    if (googleUser && !guestSession && !cloudProfileHydrated) {
+      return;
     }
+
+    const normalizedSaved = normalizeInstagramHandle(savedCreatorIgHandle);
+    const normalizedPulse = isPlaceholderInstagramHandle(igPulseState.instagramUrlOrHandle)
+      ? ''
+      : normalizeInstagramHandle(igPulseState.instagramUrlOrHandle);
+    const activeHandle = normalizedSaved || normalizedPulse;
+    if (!activeHandle) {
+      // Do NOT lock the ref while the saved handle is empty or still hydrating
+      return;
+    }
+
+    const syncKey = `${activeSessionId}:${activeHandle}`;
+    if (
+      lastAutoSyncedSessionKeyRef.current === syncKey ||
+      lastAutoSyncedSessionKeyRef.current?.startsWith(`${activeSessionId}:`) ||
+      igAutoSyncInFlightRef.current
+    ) {
+      return;
+    }
+
+    lastAutoSyncedSessionKeyRef.current = syncKey;
+    void handleSyncInstagramPulse(`@${activeHandle}`, {
+      lightweight: true,
+      trigger: 'auto',
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [syncedUid, googleUser?.uid]);
+  }, [
+    authReady,
+    guestChecked,
+    syncedUid,
+    googleUser?.uid,
+    Boolean(guestSession),
+    cloudProfileHydrated,
+    savedCreatorIgHandle,
+    igPulseState.instagramUrlOrHandle,
+  ]);
 
   const handleScheduleIgPulseReminder = (reminder: InstagramPulseReminder) => {
     handleCreateCalendarTask({
@@ -10057,6 +10327,11 @@ export default function App() {
     ]
   );
 
+  const creatorNicheKeywords = useMemo(
+    () => extractCreatorNicheKeywords(creatorProfile),
+    [creatorProfile]
+  );
+
   const handleRetryCloudSync = () => {
     setCloudQuotaPaused(false);
     setCloudError(null);
@@ -10371,7 +10646,13 @@ export default function App() {
     creatorProfile?.radarProfile?.nicheLabel ||
     creatorProfile?.aiContext?.nicheLabel ||
     creatorProfile?.niche ||
+    (Array.isArray(creatorProfile?.customNiches) && creatorProfile.customNiches[0]) ||
+    (Array.isArray(creatorProfile?.niches) && creatorProfile.niches[0]) ||
     '';
+
+  const isVideoRadarProfileHydrating = Boolean(
+    googleUser && !guestSession && !cloudProfileHydrated
+  );
 
   const workspaceBanners = (
     <>
@@ -10743,7 +11024,7 @@ export default function App() {
       resumeTarget={workspaceResumeTarget}
       onDismissChecklist={() => updateFirstVideoChecklist({ dismissed: true })}
       onTriggerStepDna={() => handleSelectWorkspaceSection('dna')}
-      onTriggerStepPinReel={() => handleSelectWorkspaceSubTab('discover', 'videoradar')}
+      onTriggerStepPinReel={handlePinFirstReel}
       onTriggerStepDraftScript={() => handleSelectWorkspaceSubTab('studio', 'scripts')}
       onResumeTarget={(target) => {
         if (target.kind === 'script') {
@@ -11058,25 +11339,31 @@ export default function App() {
         onOpenQuickNote={() => setQuickNoteOpen(true)}
         onToggleAiAgent={() => setMrCopilotOpen((o) => !o)}
         onOpenQuickJump={() => setQuickJumpOpen(true)}
+        onPinFirstReel={handlePinFirstReel}
+        pinReelHighlightTick={pinReelHighlightTick}
         aiAgentOpen={mrCopilotOpen}
         hideAiAgentTrigger={isStudioAiAgent}
         fullViewportContent={isFullViewportStudio}
-        creatorHandle={creatorProfile?.instagramHandle || igPulseState.instagramUrlOrHandle || null}
+        creatorHandle={savedCreatorIgHandle || igPulseState.instagramUrlOrHandle || null}
         creatorDisplayName={googleUser?.displayName || googleUser?.email || null}
         dueReminderCount={dueReminderNotes.length}
         banners={workspaceBanners}
         videoRadarSlot={
           <>
             {discoverTopStrip}
-            <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5">
+            <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-2.5 pb-5">
               <ReelsResearchFeedView
                 initialMode="feed"
                 defaultNicheLabel={defaultNicheLabel}
-                userId={syncedUid || googleUser?.uid || 'local-user'}
+                nicheKeywords={creatorNicheKeywords}
+                isProfileHydrating={isVideoRadarProfileHydrating}
+                radarProfileRevision={radarProfileRevision}
+                userId={syncedUid || googleUser?.uid || ''}
                 initialReelShortcode={focusedRadarReelShortcode}
                 onConsumeInitialReelShortcode={() => setFocusedRadarReelShortcode(null)}
                 initialSearchQuery={focusedRadarSearchQuery}
                 onConsumeInitialSearchQuery={() => setFocusedRadarSearchQuery(null)}
+                pinReelHighlightTick={pinReelHighlightTick}
                 onDissectReelIntoScript={handleDissectGlobalReelIntoScript}
                 onSendReelToVideoAnalyzer={handleSendReelToVideoAnalyzer}
                 onSendReelToBoardAgent={handleSendReelToBoardAgent}
@@ -11096,8 +11383,14 @@ export default function App() {
             {discoverSoundsMode === 'library' ? (
               <SoundsLibraryView
                 mode="library"
+                creatorProfile={creatorProfile}
+                activeBrand={aiBoardBrands.find((b) => b.id === activeAiBrandId) || aiBoardBrands[0]}
+                onOpenCreatorDna={() => handleSelectWorkspaceSection('dna')}
                 onOpenSoundLab={() => setDiscoverSoundsMode('sound-lab')}
-                onSelectReel={(reel) => setPlayingJumpReel(reel)}
+                onSelectReel={(reel) => {
+                  setJumpReelRestoreState({ tab: 'breakdown', scrollTop: 0 });
+                  setPlayingJumpReel(reel);
+                }}
                 onAdaptSoundInStudio={handleAdaptSoundInStudio}
               />
             ) : (
@@ -11127,51 +11420,36 @@ export default function App() {
         {activeSection === 'discover' && activeSubTabs.discover === 'tracked' && (
           <div key={`discover-tracked-${discoverTrackedMode}`} className="animate-view-enter">
             {discoverTopStrip}
-            <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4 flex items-center gap-1.5 overflow-x-auto scrollbar-none">
-              <button
-                type="button"
-                onClick={() => setDiscoverTrackedMode('creators')}
-                className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                  discoverTrackedMode === 'creators'
-                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-semibold'
-                    : 'bg-[#111419] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
-                }`}
-              >
-                Tracked Channels
-              </button>
-              <button
-                type="button"
-                onClick={() => setDiscoverTrackedMode('my-channel')}
-                className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                  discoverTrackedMode === 'my-channel'
-                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-semibold'
-                    : 'bg-[#111419] border-white/[0.08] text-[#A1A1AA] hover:text-[#F8FAFC]'
-                }`}
-              >
-                My Channel Pulse
-              </button>
-            </div>
-
             {discoverTrackedMode === 'creators' ? (
-              <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-4">
-                <ReelsResearchFeedView
-                  initialMode="tracked"
-                  defaultNicheLabel={defaultNicheLabel}
-                  userId={syncedUid || googleUser?.uid || 'local-user'}
-                  onDissectReelIntoScript={handleDissectGlobalReelIntoScript}
-                  onSendReelToVideoAnalyzer={handleSendReelToVideoAnalyzer}
-                  onSendReelToBoardAgent={handleSendReelToBoardAgent}
-                  onAddReelToBoard={handleAddReelToBoard}
-                  onAdaptInStudio={handleAdaptReelInStudio}
-                />
-              </div>
+              <TrackedChannelsView
+                userId={syncedUid || googleUser?.uid || null}
+                onOpenMyChannelPulse={() => setDiscoverTrackedMode('my-channel')}
+                onAdaptInStudio={handleAdaptReelInStudio}
+              />
             ) : (
-              <ChannelPerformanceView
+              <div>
+                <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4 flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="my-channel-pulse-back-to-tracked-btn"
+                    onClick={() => setDiscoverTrackedMode('creators')}
+                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-white/[0.08] bg-[#111419] hover:border-[#F59E0B]/40 text-xs font-medium text-[#D4D4D8] hover:text-[#F8FAFC] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    ← Tracked Channels
+                  </button>
+                  <span className="text-xs font-semibold text-[#F59E0B] truncate">
+                    My Channel Pulse
+                  </span>
+                </div>
+                <ChannelPerformanceView
                 igPulseState={igPulseState}
                 isSyncingIgPulse={isSyncingIgPulse}
                 igPulseError={igPulseError}
                 connectedIgHandle={
-                  creatorProfile?.instagramHandle || igPulseState.instagramUrlOrHandle || null
+                  (!isPlaceholderInstagramHandle(igPulseState.instagramUrlOrHandle) &&
+                    igPulseState.instagramUrlOrHandle.trim()) ||
+                  savedCreatorIgHandle ||
+                  null
                 }
                 vaultScripts={savedScripts}
                 savedAnalyses={savedAnalyses}
@@ -11194,6 +11472,7 @@ export default function App() {
                 onSendReelToVideoAnalyzer={handleSendReelToVideoAnalyzer}
                 onSendReelToBoardAgent={handleSendReelToBoardAgent}
               />
+              </div>
             )}
           </div>
         )}
@@ -11220,7 +11499,7 @@ export default function App() {
                 : ''
             }`}
           >
-            <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-1 flex items-center gap-1.5 overflow-x-auto scrollbar-none shrink-0">
+            <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-3 pb-1 flex items-center gap-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] max-w-full shrink-0">
               {(
                 [
                   { id: 'blueprints', label: `Reference Blueprints (${effectiveVaultScripts.length})` },
@@ -11712,7 +11991,7 @@ export default function App() {
             ============================================================ */}
         {activeSection === 'pipeline' && (
           <div key={`pipeline-${pipelineMode}`} className="animate-view-enter">
-            <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-1 flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+            <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-1 flex items-center gap-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
               <button
                 type="button"
                 data-testid="pipeline-mode-board"
@@ -11745,6 +12024,8 @@ export default function App() {
                   scripts={savedScripts.filter((s) => !s.archived)}
                   carouselDecks={carouselDecks}
                   seriesModeEnabled={productionSettings.seriesModeEnabled}
+                  initialFocusStage={pipelineFocusStage?.stage ?? null}
+                  focusStageNonce={pipelineFocusStage?.nonce ?? 0}
                   onOpenScript={(scriptId) => {
                     handleSelectScript(scriptId, true);
                     navigateTab('studio', { studioScreen: 'editor' });
@@ -11861,6 +12142,39 @@ export default function App() {
                 aiBoardBrands.find((b) => b.id === activeAiBrandId) || aiBoardBrands[0]
               }
               onSaveBrandIdentity={handleSaveBrandIdentity}
+              onSaveCalibrationDetails={(patch) => {
+                const nowIso = new Date().toISOString();
+                const base = creatorProfile || sanitizeCreatorProfilePayload({ updatedAt: nowIso });
+                const nextProfile = sanitizeCreatorProfilePayload({
+                  ...base,
+                  creatorStage: patch.creatorStage || undefined,
+                  contentFormats: patch.contentFormats,
+                  voiceTones: patch.voiceTones,
+                  brandVoices: patch.voiceTones.length > 0 ? patch.voiceTones : base.brandVoices,
+                  uniquePerspective: patch.uniquePerspective || undefined,
+                  postingCadence: patch.postingCadence || base.postingCadence,
+                  weeklyCadence: patch.postingCadence || base.weeklyCadence,
+                  inspirationReferences: patch.inspirationReferences,
+                  brandVoiceStyle: {
+                    ...base.brandVoiceStyle,
+                    toneAttributes:
+                      patch.voiceTones.length > 0
+                        ? patch.voiceTones
+                        : base.brandVoiceStyle.toneAttributes,
+                  },
+                  aiContext: undefined,
+                  updatedAt: nowIso,
+                });
+                const activeIdentity = getActiveCalibrationIdentity();
+                setCreatorProfile(nextProfile);
+                setActiveCreatorAIContext(nextProfile.aiContext);
+                saveCalibrationRecordToStorage(activeIdentity, nextProfile);
+                const activeUid = googleUserRef.current?.uid || syncedUid;
+                if (activeUid) {
+                  saveCreatorProfileToCloud(activeUid, nextProfile).catch(() => {});
+                }
+                setRadarProfileRevision((rev) => rev + 1);
+              }}
               voiceDna={voiceDna}
               onUpdateVoiceDna={handleUpdateVoiceDna}
               creatorMemory={creatorMemory}
@@ -12218,17 +12532,25 @@ export default function App() {
           navigateTab('studio', { studioScreen: 'editor' });
         }}
         onOpenQuickNote={() => setQuickNoteOpen(true)}
-        onOpenReel={(reel) => setPlayingJumpReel(reel)}
+        onOpenReel={(reel) => {
+          setJumpReelRestoreState({ tab: 'breakdown', scrollTop: 0 });
+          setPlayingJumpReel(reel);
+        }}
         scripts={savedScripts.filter((s) => !s.archived)}
         cachedReels={quickJumpReels}
         trackedCreators={quickJumpCreators}
       />
 
+      <MinimizedReelFloatingPill />
+
       {playingJumpReel && (
         <ReelNativePlayerModal
           reel={playingJumpReel}
           userId={syncedUid || googleUser?.uid || 'local-user'}
-          onClose={() => setPlayingJumpReel(null)}
+          onClose={() => {
+            setPlayingJumpReel(null);
+            setJumpReelRestoreState({ tab: 'breakdown', scrollTop: 0 });
+          }}
           onReelUpdated={(updated) => {
             setPlayingJumpReel(updated);
             setQuickJumpReels((prev) =>
@@ -12248,6 +12570,9 @@ export default function App() {
             handleSendReelToBoardAgent(payload);
           }}
           onAddReelToBoard={handleAddReelToBoard}
+          initialTab={jumpReelRestoreState.tab}
+          initialScrollTop={jumpReelRestoreState.scrollTop}
+          minimizeSourceId="app-global"
         />
       )}
 
@@ -12394,6 +12719,7 @@ export default function App() {
               data-testid="pipeline-toast-view-btn"
               onClick={() => {
                 setPipelineToast(null);
+                setPipelineFocusStage({ stage: 'ready_to_film', nonce: Date.now() });
                 setPipelineMode('shoot-board');
                 handleSelectWorkspaceSection('pipeline');
               }}

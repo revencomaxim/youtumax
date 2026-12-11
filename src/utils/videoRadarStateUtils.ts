@@ -1,4 +1,9 @@
-import type { GlobalReelItem, ReelsFeedSortOption, ReelsFeedTabOption } from '../types/reelsFeed.ts';
+import type {
+  GlobalReelItem,
+  ReelsFeedSortOption,
+  ReelsFeedTabOption,
+  VideoRadarFeedMode,
+} from '../types/reelsFeed.ts';
 import { buildFreshMixOrder, type ReelImpressionRecord } from './freshMixUtils.ts';
 import {
   formatLaneDisplayLabel,
@@ -8,6 +13,250 @@ import {
 
 export type VideoRadarMode = 'feed' | 'search';
 export type VideoRadarSearchSortParam = 'fresh_mix' | 'top_views' | 'highest_outlier' | 'newest';
+
+export function normalizeVideoRadarFeedMode(raw: unknown): VideoRadarFeedMode {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'for_you' || val === 'foryou' || val === 'for-you' || val === 'tracked') {
+    return 'for_you';
+  }
+  return 'discover';
+}
+
+const GENERIC_NICHE_STOP_WORDS = new Set([
+  'and',
+  'the',
+  'for',
+  'with',
+  'from',
+  'into',
+  'your',
+  'that',
+  'this',
+  'tips',
+  'content',
+  'creator',
+  'creators',
+  'videos',
+  'video',
+  'reels',
+  'reel',
+  'short',
+  'form',
+  'social',
+  'media',
+  'general',
+  'other',
+  'misc',
+]);
+
+/**
+ * Extracts normalized, deduplicated niche & custom-niche keywords from a user's Creator DNA
+ * profile so VideoRadar Discover can prioritize their exact niche right after onboarding.
+ */
+export function extractCreatorNicheKeywords(
+  profile:
+    | {
+        niche?: string | null;
+        niches?: string[] | null;
+        secondaryNiches?: string[] | null;
+        customNiches?: string[] | null;
+        contentFormats?: string[] | null;
+        occupationsSkills?: string[] | null;
+        aiContext?: { nicheLabel?: string | null } | null;
+        radarProfile?: {
+          nicheLabel?: string | null;
+          nicheKey?: string | null;
+          interestTags?: string[] | null;
+        } | null;
+      }
+    | null
+    | undefined,
+  maxKeywords = 20
+): string[] {
+  if (!profile) return [];
+  const rawParts: string[] = [];
+  const pushText = (value: unknown) => {
+    if (typeof value !== 'string') return;
+    const cleaned = value.trim();
+    if (!cleaned) return;
+    // Split compound labels like "Fitness & Performance + Filmmaking" into clean phrases too
+    rawParts.push(cleaned);
+    const subParts = cleaned
+      .split(/[+,/|•·]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
+    for (const part of subParts) {
+      rawParts.push(part);
+    }
+  };
+
+  if (Array.isArray(profile.customNiches)) {
+    for (const item of profile.customNiches) pushText(item);
+  }
+  if (Array.isArray(profile.niches)) {
+    for (const item of profile.niches) pushText(item);
+  }
+  if (Array.isArray(profile.secondaryNiches)) {
+    for (const item of profile.secondaryNiches) pushText(item);
+  }
+  if (profile.radarProfile) {
+    pushText(profile.radarProfile.nicheLabel);
+    if (Array.isArray(profile.radarProfile.interestTags)) {
+      for (const tag of profile.radarProfile.interestTags) {
+        pushText(typeof tag === 'string' ? tag.replace(/_/g, ' ') : tag);
+      }
+    }
+  }
+  if (profile.aiContext?.nicheLabel) {
+    pushText(profile.aiContext.nicheLabel);
+  }
+  pushText(profile.niche);
+  if (Array.isArray(profile.occupationsSkills)) {
+    for (const skill of profile.occupationsSkills.slice(0, 4)) pushText(skill);
+  }
+  if (Array.isArray(profile.contentFormats)) {
+    for (const fmt of profile.contentFormats.slice(0, 4)) pushText(fmt);
+  }
+
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of rawParts) {
+    const normalized = raw.replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (normalized.length < 2) continue;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(normalized);
+    if (result.length >= maxKeywords) break;
+  }
+  return result;
+}
+
+/**
+ * Computes a deterministic niche relevance score (`0` = off-niche, `> 0` = niche match)
+ * across a Reel's `niche_tags`, `trend_keywords`, `search_tags`, `title`, and `caption`.
+ */
+export function computeReelNicheMatchScore(
+  reel: {
+    title?: string | null;
+    caption?: string | null;
+    niche_tags?: string[] | null;
+    trend_keywords?: string[] | null;
+    search_tags?: string[] | null;
+  },
+  criteria: {
+    canonicalNicheKey?: string;
+    nicheMatchTags?: readonly string[];
+    nicheKeywords?: readonly string[];
+  }
+): number {
+  const canonicalKey = (criteria.canonicalNicheKey || '').trim().toLowerCase();
+  const tagSet = new Set(
+    (criteria.nicheMatchTags || [])
+      .map((t) => String(t || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (canonicalKey) tagSet.add(canonicalKey);
+
+  const keywords = (criteria.nicheKeywords || [])
+    .map((k) => String(k || '').trim().toLowerCase())
+    .filter((k) => k.length >= 2);
+
+  const labelWords = canonicalKey
+    .split('_')
+    .map((w) => w.trim().toLowerCase())
+    .filter((w) => w.length >= 3 && !GENERIC_NICHE_STOP_WORDS.has(w));
+
+  const keywordWords = Array.from(
+    new Set(
+      keywords
+        .flatMap((kw) => kw.split(/[^a-z0-9]+/))
+        .filter((w) => w.length >= 3 && !GENERIC_NICHE_STOP_WORDS.has(w))
+    )
+  );
+
+  if (tagSet.size === 0 && keywords.length === 0 && labelWords.length === 0) {
+    return 0;
+  }
+
+  let score = 0;
+
+  // 1. Exact canonical / expanded niche tag hits (strongest signal)
+  const reelTags = Array.isArray(reel.niche_tags)
+    ? reel.niche_tags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  let tagHits = 0;
+  for (const tag of reelTags) {
+    if (tagSet.has(tag)) {
+      tagHits += 1;
+      score += tag === canonicalKey ? 60 : tagHits === 1 ? 48 : 12;
+    } else if (
+      canonicalKey &&
+      (tag.includes(canonicalKey) || (tag.length >= 4 && canonicalKey.includes(tag)))
+    ) {
+      tagHits += 1;
+      score += 36;
+    }
+  }
+
+  // 2. Trend & search keyword overlap
+  const reelMetaKeywords = [
+    ...(Array.isArray(reel.trend_keywords) ? reel.trend_keywords : []),
+    ...(Array.isArray(reel.search_tags) ? reel.search_tags : []),
+  ]
+    .map((k) => String(k || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  if (reelMetaKeywords.length > 0 && (keywords.length > 0 || labelWords.length > 0)) {
+    let kwHits = 0;
+    for (const kw of keywords) {
+      if (reelMetaKeywords.some((rk) => rk === kw || rk.includes(kw) || (rk.length >= 4 && kw.includes(rk)))) {
+        kwHits += 1;
+        score += kwHits === 1 ? 35 : 8;
+        if (kwHits >= 4) break;
+      }
+    }
+    if (kwHits === 0 && labelWords.length > 0) {
+      const matchedLabelWords = labelWords.filter((w) =>
+        reelMetaKeywords.some((rk) => rk.includes(w))
+      );
+      if (matchedLabelWords.length > 0) {
+        score += matchedLabelWords.length === labelWords.length ? 26 : 12;
+      }
+    }
+  }
+
+  // 3. Title & caption phrase + meaningful token match
+  const haystack = `${reel.title || ''} ${reel.caption || ''}`.toLowerCase();
+  if (haystack.trim().length > 0) {
+    let phraseHits = 0;
+    for (const kw of keywords) {
+      if (kw.length >= 3 && haystack.includes(kw)) {
+        phraseHits += 1;
+        score += phraseHits === 1 ? 26 : 6;
+        if (phraseHits >= 3) break;
+      }
+    }
+    if (labelWords.length > 0) {
+      const matchedWords = labelWords.filter((w) => haystack.includes(w));
+      if (matchedWords.length === labelWords.length) {
+        score += 20;
+      } else if (matchedWords.length > 0 && score === 0) {
+        score += 10;
+      }
+    }
+    if (phraseHits === 0 && keywordWords.length > 0) {
+      const matchedKwWords = keywordWords.filter((w) => haystack.includes(w));
+      if (matchedKwWords.length >= 2) {
+        score += 18;
+      } else if (matchedKwWords.length === 1 && score === 0) {
+        score += 8;
+      }
+    }
+  }
+
+  return score;
+}
 
 export function normalizeRadarSortOption(raw: unknown): ReelsFeedSortOption {
   const val = String(raw || '').trim().toLowerCase();
@@ -319,4 +568,37 @@ export function canAutoTriggerSearchLoadMore(params: {
   return Boolean(params.hasMoreLocal || params.canFetchMoreLive);
 }
 
+export interface ActiveVideoRadarFilterState {
+  activeNicheLabel: string;
+  minViews: string;
+  universalScope: UniversalSearchScope;
+  sortBy: ReelsFeedSortOption;
+  selectedChannelsCount: number;
+  minOutlier: string;
+  maxOutlier: string;
+  maxViews: string;
+  minEngagement: string;
+  maxEngagement: string;
+  postedWithinDays: number | '';
+  keywordInput: string;
+}
+
+/**
+ * Computes the number of non-default filters currently active in VideoRadar
+ * for display on the Tungsten Amber Filters badge.
+ */
+export function countActiveVideoRadarFilters(state: ActiveVideoRadarFilterState): number {
+  let count = 0;
+  if (state.activeNicheLabel.trim()) count += 1;
+  if (state.minViews.trim() !== '25000') count += 1;
+  if (state.universalScope !== 'auto') count += 1;
+  if (state.sortBy !== 'fresh_mix') count += 1;
+  if (state.selectedChannelsCount > 0) count += state.selectedChannelsCount;
+  if (state.minOutlier.trim() || state.maxOutlier.trim()) count += 1;
+  if (state.maxViews.trim()) count += 1;
+  if (state.minEngagement.trim() || state.maxEngagement.trim()) count += 1;
+  if (state.postedWithinDays !== '') count += 1;
+  if (state.keywordInput.trim()) count += 1;
+  return count;
+}
 

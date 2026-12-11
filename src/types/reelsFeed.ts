@@ -9,6 +9,8 @@ export type ReelsFeedSortOption =
 
 export type ReelsFeedTabOption = 'all' | 'tracked' | 'vault';
 
+export type VideoRadarFeedMode = 'discover' | 'for_you';
+
 export interface GlobalCreatorItem {
   handle: string;
   display_name?: string | null;
