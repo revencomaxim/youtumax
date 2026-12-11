@@ -1,0 +1,303 @@
+export const GOOGLE_SIGNIN_QUERY_PARAM = 'ytm_google_auth';
+export const PENDING_REDIRECT_STORAGE_KEY = 'ytm_google_redirect_pending_v1';
+export const PENDING_REDIRECT_TTL_MS = 10 * 60 * 1000;
+
+export interface GoogleAuthErrorMeta {
+  code: string;
+  isPopupBlocked: boolean;
+  isPopupClosedByUser: boolean;
+  inIframe: boolean;
+}
+
+export class GoogleAuthFlowError extends Error {
+  readonly code: string;
+  readonly isPopupBlocked: boolean;
+  readonly isPopupClosedByUser: boolean;
+  readonly inIframe: boolean;
+
+  constructor(message: string, meta: GoogleAuthErrorMeta) {
+    super(message);
+    this.name = 'GoogleAuthFlowError';
+    this.code = meta.code;
+    this.isPopupBlocked = meta.isPopupBlocked;
+    this.isPopupClosedByUser = meta.isPopupClosedByUser;
+    this.inIframe = meta.inIframe;
+  }
+}
+
+export interface PendingGoogleRedirectState {
+  requireDocsScope: boolean;
+  startedAt: number;
+}
+
+export type GoogleSignInOutcome<TUser> =
+  | { status: 'signed_in'; user: TUser; accessToken: string | null }
+  | { status: 'redirecting'; user: null; accessToken: null };
+
+export function extractAuthErrorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const val = (error as { code?: unknown }).code;
+    return typeof val === 'string' ? val : String(val ?? '');
+  }
+  return '';
+}
+
+export function extractAuthErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    return String((error as { message?: unknown }).message ?? '');
+  }
+  return String(error ?? '');
+}
+
+export function isPopupBlockedError(error: unknown): boolean {
+  if (error instanceof GoogleAuthFlowError && error.isPopupBlocked) {
+    return true;
+  }
+  const code = extractAuthErrorCode(error).toLowerCase();
+  const msg = extractAuthErrorMessage(error).toLowerCase();
+  if (
+    code === 'auth/popup-blocked' ||
+    code === 'popup_failed_to_open' ||
+    code === 'auth/operation-not-supported-in-this-environment'
+  ) {
+    return true;
+  }
+  return (
+    (msg.includes('popup') && (msg.includes('blocked') || msg.includes('failed to open'))) ||
+    msg.includes('popup_failed_to_open')
+  );
+}
+
+export function isPopupClosedByUserError(error: unknown): boolean {
+  if (error instanceof GoogleAuthFlowError && error.isPopupClosedByUser) {
+    return true;
+  }
+  const code = extractAuthErrorCode(error).toLowerCase();
+  const msg = extractAuthErrorMessage(error).toLowerCase();
+  return (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    msg.includes('closed before completing') ||
+    msg.includes('popup_closed')
+  );
+}
+
+export function isStorageBlockedError(error: unknown): boolean {
+  const code = extractAuthErrorCode(error).toLowerCase();
+  const msg = extractAuthErrorMessage(error).toLowerCase();
+  return (
+    code === 'auth/missing-initial-state' ||
+    code === 'auth/web-storage-unsupported' ||
+    msg.includes('sessionstorage') ||
+    msg.includes('initial state')
+  );
+}
+
+export function isRunningInsideIframe(win?: { self?: unknown; top?: unknown } | null): boolean {
+  const target = win ?? (typeof window !== 'undefined' ? window : null);
+  if (!target) return false;
+  try {
+    return target.self !== target.top;
+  } catch {
+    // Cross-origin frame access throws SecurityError -> definitely inside a cross-origin iframe
+    return true;
+  }
+}
+
+export function resolveGoogleSignInStrategy(options: {
+  inIframe: boolean;
+  popupError: unknown;
+}): 'redirect' | 'iframe_tab_fallback' | 'error' {
+  if (isPopupBlockedError(options.popupError)) {
+    return options.inIframe ? 'iframe_tab_fallback' : 'redirect';
+  }
+  return 'error';
+}
+
+export function buildStandaloneGoogleSignInUrl(
+  currentHref: string,
+  requireDocsScope = false
+): string {
+  try {
+    const url = new URL(currentHref);
+    url.searchParams.set(GOOGLE_SIGNIN_QUERY_PARAM, requireDocsScope ? 'docs' : 'signin');
+    return url.toString();
+  } catch {
+    return `?${GOOGLE_SIGNIN_QUERY_PARAM}=${requireDocsScope ? 'docs' : 'signin'}`;
+  }
+}
+
+export function readPendingUrlGoogleSignInAction(
+  search: string
+): { requireDocsScope: boolean } | null {
+  try {
+    const params = new URLSearchParams(search);
+    const val = params.get(GOOGLE_SIGNIN_QUERY_PARAM);
+    if (val === 'docs') return { requireDocsScope: true };
+    if (val === 'signin') return { requireDocsScope: false };
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function stripGoogleSignInQueryParam(currentHref: string): string {
+  try {
+    const url = new URL(currentHref);
+    url.searchParams.delete(GOOGLE_SIGNIN_QUERY_PARAM);
+    return url.toString();
+  } catch {
+    return currentHref;
+  }
+}
+
+export function serializePendingRedirect(
+  state: PendingGoogleRedirectState
+): string {
+  return JSON.stringify(state);
+}
+
+export function parsePendingRedirect(
+  raw: string | null | undefined,
+  nowMs = Date.now()
+): PendingGoogleRedirectState | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PendingGoogleRedirectState>;
+    if (typeof parsed.startedAt !== 'number' || !Number.isFinite(parsed.startedAt)) {
+      return null;
+    }
+    if (nowMs - parsed.startedAt > PENDING_REDIRECT_TTL_MS || nowMs < parsed.startedAt - 60_000) {
+      return null;
+    }
+    return {
+      requireDocsScope: Boolean(parsed.requireDocsScope),
+      startedAt: parsed.startedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function formatFirebaseAuthErrorMessage(
+  error: unknown,
+  context: 'google' | 'email' = 'email',
+  options?: { inIframe?: boolean }
+): string {
+  const code = extractAuthErrorCode(error);
+  const rawMessage = extractAuthErrorMessage(error);
+  const upperRaw = rawMessage.toUpperCase();
+
+  if (isStorageBlockedError(error)) {
+    return 'Browser storage was blocked during sign-in. Disable Private Browsing or open YouTuMax in a normal browser tab and try again.';
+  }
+
+  if (
+    code === 'auth/operation-not-allowed' ||
+    upperRaw.includes('PASSWORD_LOGIN_DISABLED') ||
+    upperRaw.includes('OPERATION_NOT_ALLOWED')
+  ) {
+    return 'Email & password sign-in is disabled in Firebase Console for this project. Use "Continue with Google" to create or access your account right away, or enable Email/Password in Firebase Console.';
+  }
+
+  if (isPopupBlockedError(error)) {
+    if (options?.inIframe) {
+      return 'Your browser blocked the sign-in popup inside this embedded preview. Use "Open Google Sign-In in New Tab" below—no popup required.';
+    }
+    return 'Your browser blocked the sign-in popup. Use "Sign in in this tab (no popup)" below to continue.';
+  }
+
+  if (isPopupClosedByUserError(error)) {
+    return 'Google sign-in window was closed before completing.';
+  }
+
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Switch to Log In or reset your password.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/weak-password':
+      return 'Password must be at least 6 characters long.';
+    case 'auth/invalid-credential':
+      if (context === 'google') {
+        return 'Google sign-in credential could not be verified. Tap "Continue with Google" again or sign in using the same-tab option below.';
+      }
+      return 'Incorrect email or password. Double-check your credentials or use Forgot Password.';
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Incorrect email or password. Double-check your credentials or use Forgot Password.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Wait a moment and try again.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not yet authorized in Firebase Authentication. Add this domain under Firebase Console → Authentication → Settings → Authorized domains.';
+    case 'auth/network-request-failed':
+      return 'Network error while connecting to authentication service. Check your connection and try again.';
+    default:
+      if (rawMessage && rawMessage !== '[object Object]') {
+        return rawMessage;
+      }
+      return 'Authentication could not be completed. Please try again.';
+  }
+}
+
+export function createGoogleFlowError(
+  error: unknown,
+  options?: { inIframe?: boolean }
+): GoogleAuthFlowError {
+  if (error instanceof GoogleAuthFlowError) {
+    return error;
+  }
+  const inIframe = options?.inIframe ?? false;
+  const code = extractAuthErrorCode(error) || (isPopupBlockedError(error) ? 'auth/popup-blocked' : '');
+  return new GoogleAuthFlowError(
+    formatFirebaseAuthErrorMessage(error, 'google', { inIframe }),
+    {
+      code,
+      isPopupBlocked: isPopupBlockedError(error),
+      isPopupClosedByUser: isPopupClosedByUserError(error),
+      inIframe,
+    }
+  );
+}
+
+export async function executeGoogleSignInWithFallback<TUser>(deps: {
+  requireDocsScope: boolean;
+  inIframe: boolean;
+  signInPopup: () => Promise<{ user: TUser; accessToken: string | null }>;
+  signInRedirect: () => Promise<void>;
+  savePendingRedirect: (state: PendingGoogleRedirectState) => void;
+  clearPendingRedirect: () => void;
+  nowMs?: () => number;
+}): Promise<GoogleSignInOutcome<TUser>> {
+  try {
+    const signedIn = await deps.signInPopup();
+    return {
+      status: 'signed_in',
+      user: signedIn.user,
+      accessToken: signedIn.accessToken,
+    };
+  } catch (popupErr) {
+    const strategy = resolveGoogleSignInStrategy({
+      inIframe: deps.inIframe,
+      popupError: popupErr,
+    });
+
+    if (strategy === 'redirect') {
+      deps.savePendingRedirect({
+        requireDocsScope: deps.requireDocsScope,
+        startedAt: (deps.nowMs ?? Date.now)(),
+      });
+      try {
+        await deps.signInRedirect();
+        return { status: 'redirecting', user: null, accessToken: null };
+      } catch (redirectErr) {
+        deps.clearPendingRedirect();
+        throw createGoogleFlowError(redirectErr, { inIframe: false });
+      }
+    }
+
+    throw createGoogleFlowError(popupErr, { inIframe: deps.inIframe });
+  }
+}

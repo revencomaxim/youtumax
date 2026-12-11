@@ -1,0 +1,140 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createInitialRadarControllerState,
+  formatSearchSourceBannerText,
+  mergeDeduplicatedReels,
+  normalizeRadarSortOption,
+  reduceExitSearchState,
+  reduceFilterChangeState,
+  reduceSearchSubmitState,
+  reduceTabChangeState,
+  sortSearchReels,
+  toSearchApiSortParam,
+} from './videoRadarStateUtils.ts';
+
+describe('videoRadarStateUtils', () => {
+  it('preserves active search mode and query when changing sort or minViews filters', () => {
+    const initial = createInitialRadarControllerState('all');
+    const searched = reduceSearchSubmitState(initial, 'cinematic', 'topic');
+    assert.equal(searched.activeMode, 'search');
+    assert.equal(searched.activeQuery, 'cinematic');
+    assert.equal(searched.searchScope, 'topic');
+
+    // Simulate paginated scroll before filter change
+    const scrolled = { ...searched, offset: 32, livePage: 3, consecutiveEmptyLiveCount: 1 };
+
+    // Change Sort -> Top Views ('views')
+    const afterSort = reduceFilterChangeState(scrolled, { sortBy: 'views' });
+    assert.equal(afterSort.activeMode, 'search');
+    assert.equal(afterSort.activeQuery, 'cinematic');
+    assert.equal(afterSort.searchScope, 'topic');
+    assert.equal(afterSort.sortBy, 'views');
+    assert.equal(afterSort.offset, 0);
+    assert.equal(afterSort.livePage, 1);
+    assert.equal(afterSort.consecutiveEmptyLiveCount, 0);
+
+    // Change View Floor -> 100K+
+    const afterMinViews = reduceFilterChangeState(afterSort, { minViews: '100000' });
+    assert.equal(afterMinViews.activeMode, 'search');
+    assert.equal(afterMinViews.activeQuery, 'cinematic');
+    assert.equal(afterMinViews.sortBy, 'views');
+    assert.equal(afterMinViews.minViews, '100000');
+    assert.equal(afterMinViews.offset, 0);
+
+    // Explicit Back to Fresh Mix exits search cleanly
+    const exited = reduceExitSearchState(afterMinViews);
+    assert.equal(exited.activeMode, 'feed');
+    assert.equal(exited.activeQuery, null);
+    assert.equal(exited.sortBy, 'views');
+  });
+
+  it('exits search when switching to Tracked Channels or My Vault tabs', () => {
+    const searched = reduceSearchSubmitState(
+      createInitialRadarControllerState('all'),
+      'gimbal',
+      'auto'
+    );
+    const onVault = reduceTabChangeState(searched, 'vault');
+    assert.equal(onVault.activeMode, 'feed');
+    assert.equal(onVault.activeQuery, null);
+    assert.equal(onVault.activeTab, 'vault');
+    assert.equal(onVault.canFetchMoreLive, false);
+  });
+
+  it('normalizes sort params consistently between UI and API', () => {
+    assert.equal(normalizeRadarSortOption('top_views'), 'views');
+    assert.equal(normalizeRadarSortOption('highest_outlier'), 'outlier_score');
+    assert.equal(normalizeRadarSortOption('newest'), 'posted_at');
+    assert.equal(normalizeRadarSortOption('fresh_mix'), 'fresh_mix');
+
+    assert.equal(toSearchApiSortParam('views'), 'top_views');
+    assert.equal(toSearchApiSortParam('outlier_score'), 'highest_outlier');
+    assert.equal(toSearchApiSortParam('posted_at'), 'newest');
+    assert.equal(toSearchApiSortParam('fresh_mix'), 'fresh_mix');
+  });
+
+  it('sorts search reels by views, outlier, newest, and fresh_mix with boosted NEW shortcodes', () => {
+    const sample = [
+      { shortcode: 'A', views: 50_000, outlier_score: 2.1, posted_at: '2026-10-01T00:00:00Z' },
+      { shortcode: 'B', views: 320_000, outlier_score: 1.4, posted_at: '2026-11-01T00:00:00Z' },
+      { shortcode: 'C', views: 120_000, outlier_score: 6.5, posted_at: '2026-12-01T00:00:00Z' },
+    ];
+
+    assert.deepEqual(
+      sortSearchReels({ reels: sample, sort: 'top_views' }).map((r) => r.shortcode),
+      ['B', 'C', 'A']
+    );
+    assert.deepEqual(
+      sortSearchReels({ reels: sample, sort: 'highest_outlier' }).map((r) => r.shortcode),
+      ['C', 'A', 'B']
+    );
+    assert.deepEqual(
+      sortSearchReels({ reels: sample, sort: 'newest' }).map((r) => r.shortcode),
+      ['C', 'B', 'A']
+    );
+
+    const boostedFresh = sortSearchReels({
+      reels: sample,
+      sort: 'fresh_mix',
+      seed: 'seed-123',
+      boostShortcodes: new Set(['A']),
+    });
+    assert.equal(boostedFresh[0]?.shortcode, 'A');
+  });
+
+  it('deduplicates appended reels and formats local/live search banners', () => {
+    const merged = mergeDeduplicatedReels(
+      [{ shortcode: 'R1' }, { shortcode: 'R2' }],
+      [{ shortcode: 'R2' }, { shortcode: 'R3' }, { shortcode: 'R4' }]
+    );
+    assert.deepEqual(
+      merged.map((r) => r.shortcode),
+      ['R1', 'R2', 'R3', 'R4']
+    );
+
+    assert.equal(
+      formatSearchSourceBannerText({
+        source: 'local_cache',
+        shownCount: 16,
+        totalMatching: 42,
+        query: 'cinematic',
+        newlyAddedCount: 0,
+        livePageShown: 1,
+      }),
+      'LOCAL LIBRARY · Showing 16 of 42 cached for "cinematic"'
+    );
+
+    assert.equal(
+      formatSearchSourceBannerText({
+        source: 'live_instagram',
+        shownCount: 24,
+        totalMatching: 24,
+        query: 'gimbal',
+        newlyAddedCount: 8,
+        livePageShown: 2,
+      }),
+      'LIVE INSTAGRAM · +8 new videos pulled (Page 2)'
+    );
+  });
+});

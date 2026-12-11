@@ -1,0 +1,1698 @@
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bell,
+  BellOff,
+  BellRing,
+  CalendarDays,
+  CalendarPlus,
+  CheckCircle2,
+  Clock,
+  ArrowRight,
+  Pin,
+  Search,
+  Trash2,
+  Pencil,
+  Check,
+  X,
+  RotateCcw,
+  Mic,
+  Loader2,
+  AlertCircle,
+  Smartphone,
+  Tablet,
+  Laptop,
+  Monitor,
+  Layers,
+  Flag,
+  Hash,
+  SlidersHorizontal,
+  Sparkles,
+} from 'lucide-react';
+import { AutoResizeTextarea } from './AutoResizeTextarea';
+import type {
+  CalendarPlanCategory,
+  CalendarPlanItem,
+  IdeaNote,
+  IdeaNoteCategory,
+  IdeaNotePriority,
+  NoteCaptureDevice,
+  ReminderPreset,
+} from '../types/script';
+import {
+  collectNoteHashtagCounts,
+  computeReminderPreset,
+  deriveNoteTitle,
+  formatRelativeAge,
+  formatReminderStatus,
+  generateNoteHashtags,
+  getDueReminderNotes,
+  getNotePriority,
+  getResurfacedNote,
+  IDEA_NOTE_CATEGORY_LABELS,
+  IDEA_NOTE_PRIORITY_LABELS,
+  isNoteReminderDue,
+  mergeNoteHashtags,
+  normalizeHashtag,
+  sanitizeNoteHashtags,
+  sortNotesForDisplay,
+} from '../utils/notesUtils';
+import {
+  addDaysToDateKey,
+  CALENDAR_CATEGORY_META,
+  CALENDAR_PLAN_CATEGORIES,
+  formatRelativeDayBadge,
+  getScheduledDatesForNote,
+  inferCalendarCategoryFromNoteCategory,
+  toLocalDateKey,
+} from '../utils/plannerUtils';
+import {
+  DeviceOverrideOption,
+  formatCaptureDeviceLabel,
+  NOTE_CAPTURE_DEVICE_LABELS,
+} from '../utils/deviceUtils';
+import { DictationStatus, mergeTranscriptText } from '../utils/dictationUtils';
+import { VoiceDictationButton } from './VoiceDictationButton';
+
+function DeviceIcon({ device, className = 'w-3 h-3' }: { device?: NoteCaptureDevice; className?: string }) {
+  if (device === 'iphone' || device === 'phone') {
+    return <Smartphone className={className} aria-hidden="true" />;
+  }
+  if (device === 'ipad' || device === 'tablet') {
+    return <Tablet className={className} aria-hidden="true" />;
+  }
+  if (device === 'laptop') {
+    return <Laptop className={className} aria-hidden="true" />;
+  }
+  return <Monitor className={className} aria-hidden="true" />;
+}
+
+interface IdeaNotesViewProps {
+  notes: IdeaNote[];
+  calendarTasks?: CalendarPlanItem[];
+  nowMs: number;
+  activeCaptureDevice: NoteCaptureDevice;
+  deviceOverride: DeviceOverrideOption;
+  onChangeDeviceOverride: (next: DeviceOverrideOption) => void;
+  browserAlertsEnabled: boolean;
+  notificationPermission: NotificationPermission | 'unsupported';
+  onToggleBrowserAlerts: () => Promise<void>;
+  autoTagEnabled?: boolean;
+  onToggleAutoTag?: (nextEnabled: boolean) => void;
+  untaggedNotesCount?: number;
+  onBatchAutoTagNotes?: (mode?: 'untagged' | 'all') => number;
+  creatorNiche?: string;
+  onOpenStudioSettings?: () => void;
+  onCreateNote: (payload: {
+    title?: string;
+    content: string;
+    category: IdeaNoteCategory;
+    priority?: IdeaNotePriority;
+    remindAt: string | null;
+    pinned?: boolean;
+    hashtags?: string[];
+  }) => void;
+  onUpdateNote: (noteId: string, patch: Partial<IdeaNote>) => void;
+  onSnoozeNote: (noteId: string, preset: ReminderPreset, customIso?: string | null) => void;
+  onDeleteNote: (noteId: string) => void;
+  onSendToBrainstorm: (note: IdeaNote) => void;
+  onSendToCarousel: (note: IdeaNote) => void;
+  onAttachNoteToCalendar?: (
+    note: IdeaNote,
+    dateKey: string,
+    category?: CalendarPlanCategory
+  ) => void;
+  onOpenCalendarDate?: (dateKey: string) => void;
+}
+
+type StatusFilter = 'active' | 'important' | 'low' | 'due' | 'pinned' | 'implemented' | 'all';
+
+const CATEGORIES: IdeaNoteCategory[] = ['film-idea', 'hook', 'b-roll', 'gear-edit', 'spark'];
+const PRIORITIES: IdeaNotePriority[] = ['important', 'normal', 'low'];
+
+const QUICK_REMINDERS: Array<{ id: ReminderPreset | 'custom'; label: string }> = [
+  { id: 'auto_24h', label: 'Auto (24h)' },
+  { id: '1h', label: 'In 1h' },
+  { id: '3h', label: 'In 3h' },
+  { id: 'tomorrow_9am', label: 'Tomorrow 9 AM' },
+  { id: '3d', label: 'In 3 days' },
+  { id: 'custom', label: 'Pick time' },
+  { id: 'none', label: 'No reminder' },
+];
+
+export const IdeaNotesView: React.FC<IdeaNotesViewProps> = ({
+  notes,
+  calendarTasks = [],
+  nowMs,
+  activeCaptureDevice,
+  deviceOverride,
+  onChangeDeviceOverride,
+  browserAlertsEnabled,
+  notificationPermission,
+  onToggleBrowserAlerts,
+  autoTagEnabled = true,
+  onToggleAutoTag,
+  untaggedNotesCount = 0,
+  onBatchAutoTagNotes,
+  creatorNiche = '',
+  onOpenStudioSettings,
+  onCreateNote,
+  onUpdateNote,
+  onSnoozeNote,
+  onDeleteNote,
+  onSendToBrainstorm,
+  onSendToCarousel,
+  onAttachNoteToCalendar,
+  onOpenCalendarDate,
+}) => {
+  const todayKey = useMemo(() => toLocalDateKey(nowMs), [nowMs]);
+
+  // Idea Notes Settings panel state
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [batchTagFeedback, setBatchTagFeedback] = useState<string | null>(null);
+
+  // Quick-capture inline composer state
+  const [draftContent, setDraftContent] = useState('');
+  const [draftCategory, setDraftCategory] = useState<IdeaNoteCategory>('film-idea');
+  const [draftPriority, setDraftPriority] = useState<IdeaNotePriority>('normal');
+  const [draftReminder, setDraftReminder] = useState<ReminderPreset | 'custom'>('auto_24h');
+  const [draftCustomTime, setDraftCustomTime] = useState('');
+  const [draftCustomTags, setDraftCustomTags] = useState<string[]>([]);
+  const [draftTagInput, setDraftTagInput] = useState('');
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [dictationStatus, setDictationStatus] = useState<DictationStatus>('idle');
+  const [dictationError, setDictationError] = useState<string | null>(null);
+
+  // List filter & editing state
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('active');
+  const [categoryFilter, setCategoryFilter] = useState<IdeaNoteCategory | 'all'>('all');
+  const [deviceFilter, setDeviceFilter] = useState<NoteCaptureDevice | 'all'>('all');
+  const [activeTagFilter, setActiveTagFilter] = useState<string | 'all'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editContent, setEditContent] = useState('');
+  const [editCategory, setEditCategory] = useState<IdeaNoteCategory>('film-idea');
+  const [editPriority, setEditPriority] = useState<IdeaNotePriority>('normal');
+  const [editHashtags, setEditHashtags] = useState<string[]>([]);
+  const [editTagInput, setEditTagInput] = useState('');
+  const [reminderMenuNoteId, setReminderMenuNoteId] = useState<string | null>(null);
+  const [customEditReminder, setCustomEditReminder] = useState('');
+  const [calendarMenuNoteId, setCalendarMenuNoteId] = useState<string | null>(null);
+  const [calendarPickDate, setCalendarPickDate] = useState<string>(() => toLocalDateKey(nowMs));
+  const [calendarPickCategory, setCalendarPickCategory] = useState<CalendarPlanCategory>('film');
+  const [lastAttachedFeedback, setLastAttachedFeedback] = useState<{
+    noteId: string;
+    dateKey: string;
+  } | null>(null);
+
+  const dueNotes = useMemo(() => getDueReminderNotes(notes, nowMs), [notes, nowMs]);
+  const resurfacedNote = useMemo(() => getResurfacedNote(notes, nowMs), [notes, nowMs]);
+
+  const counts = useMemo(() => {
+    const active = notes.filter((n) => n.status !== 'implemented').length;
+    const important = notes.filter(
+      (n) => n.status !== 'implemented' && getNotePriority(n) === 'important'
+    ).length;
+    const low = notes.filter(
+      (n) => n.status !== 'implemented' && getNotePriority(n) === 'low'
+    ).length;
+    const pinned = notes.filter((n) => n.pinned && n.status !== 'implemented').length;
+    const implemented = notes.filter((n) => n.status === 'implemented').length;
+    return { active, important, low, due: dueNotes.length, pinned, implemented, all: notes.length };
+  }, [notes, dueNotes]);
+
+  const previewAutoTags = useMemo(() => {
+    const cleanCustom = sanitizeNoteHashtags(draftCustomTags);
+    if (!autoTagEnabled) return cleanCustom;
+    if (!draftContent.trim() && cleanCustom.length === 0) return [];
+    const generated = generateNoteHashtags({
+      content: draftContent,
+      category: draftCategory,
+      niche: creatorNiche,
+    });
+    return mergeNoteHashtags(cleanCustom, generated);
+  }, [autoTagEnabled, draftContent, draftCategory, creatorNiche, draftCustomTags]);
+
+  const hashtagCounts = useMemo(() => {
+    const scoped =
+      statusFilter === 'implemented'
+        ? notes.filter((n) => n.status === 'implemented')
+        : statusFilter === 'all'
+          ? notes
+          : notes.filter((n) => n.status !== 'implemented');
+    return collectNoteHashtagCounts(scoped);
+  }, [notes, statusFilter]);
+
+  const visibleNotes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = notes.filter((note) => {
+      if (statusFilter === 'active' && note.status === 'implemented') return false;
+      if (
+        statusFilter === 'important' &&
+        (note.status === 'implemented' || getNotePriority(note) !== 'important')
+      ) {
+        return false;
+      }
+      if (
+        statusFilter === 'low' &&
+        (note.status === 'implemented' || getNotePriority(note) !== 'low')
+      ) {
+        return false;
+      }
+      if (statusFilter === 'due' && !isNoteReminderDue(note, nowMs)) return false;
+      if (statusFilter === 'pinned' && (!note.pinned || note.status === 'implemented')) return false;
+      if (statusFilter === 'implemented' && note.status !== 'implemented') return false;
+      if (categoryFilter !== 'all' && note.category !== categoryFilter) return false;
+      if (deviceFilter !== 'all' && note.createdDevice !== deviceFilter) return false;
+      if (activeTagFilter !== 'all') {
+        const noteTags = sanitizeNoteHashtags(note.hashtags);
+        if (!noteTags.includes(activeTagFilter)) return false;
+      }
+      if (q) {
+        const deviceName = formatCaptureDeviceLabel(note.createdDevice);
+        const priorityName = IDEA_NOTE_PRIORITY_LABELS[getNotePriority(note)];
+        const tagList = sanitizeNoteHashtags(note.hashtags).join(' ');
+        const hay = `${note.title} ${note.content} ${tagList} ${IDEA_NOTE_CATEGORY_LABELS[note.category]} ${priorityName} ${deviceName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    return sortNotesForDisplay(filtered, nowMs);
+  }, [notes, statusFilter, categoryFilter, deviceFilter, activeTagFilter, searchQuery, nowMs]);
+
+  const addDraftCustomTag = () => {
+    const normalized = normalizeHashtag(draftTagInput);
+    if (!normalized) {
+      setDraftTagInput('');
+      return;
+    }
+    setDraftCustomTags((prev) => sanitizeNoteHashtags([...prev, normalized]));
+    setDraftTagInput('');
+  };
+
+  const addEditTag = () => {
+    const normalized = normalizeHashtag(editTagInput);
+    if (!normalized) {
+      setEditTagInput('');
+      return;
+    }
+    setEditHashtags((prev) => sanitizeNoteHashtags([...prev, normalized]));
+    setEditTagInput('');
+  };
+
+  const handleQuickSave = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const trimmed = draftContent.trim();
+    if (!trimmed) {
+      setDraftError('Type or dictate your idea first so we can lock it in.');
+      return;
+    }
+
+    let remindAt: string | null = null;
+    if (draftReminder === 'custom') {
+      if (!draftCustomTime) {
+        setDraftError('Pick a reminder date and time, or choose a preset.');
+        return;
+      }
+      const parsed = new Date(draftCustomTime);
+      if (Number.isNaN(parsed.getTime())) {
+        setDraftError('Enter a valid reminder date and time.');
+        return;
+      }
+      remindAt = parsed.toISOString();
+    } else {
+      remindAt = computeReminderPreset(draftReminder, nowMs);
+    }
+
+    const pendingTag = normalizeHashtag(draftTagInput);
+    const customTags = sanitizeNoteHashtags(
+      pendingTag ? [...draftCustomTags, pendingTag] : draftCustomTags
+    );
+
+    onCreateNote({
+      content: trimmed,
+      category: draftCategory,
+      priority: draftPriority,
+      remindAt,
+      ...(customTags.length > 0 ? { hashtags: customTags } : {}),
+    });
+    setDraftContent('');
+    setDraftCustomTime('');
+    setDraftCustomTags([]);
+    setDraftTagInput('');
+    setDraftError(null);
+    if (statusFilter === 'implemented') {
+      setStatusFilter('active');
+    }
+  };
+
+  const draftTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useLayoutEffect(() => {
+    const el = draftTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextH = Math.max(92, Math.min(320, el.scrollHeight));
+    el.style.height = `${nextH}px`;
+    el.style.overflowY = el.scrollHeight > 320 ? 'auto' : 'hidden';
+  }, [draftContent]);
+
+  useLayoutEffect(() => {
+    if (!editingNoteId) return;
+    const el = editTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextH = Math.max(104, Math.min(360, el.scrollHeight));
+    el.style.height = `${nextH}px`;
+    el.style.overflowY = el.scrollHeight > 360 ? 'auto' : 'hidden';
+  }, [editContent, editingNoteId]);
+
+  const startEditing = (note: IdeaNote) => {
+    setEditingNoteId(note.id);
+    setEditTitle(note.title);
+    setEditContent(note.content);
+    setEditCategory(note.category);
+    setEditPriority(getNotePriority(note));
+    setEditHashtags(sanitizeNoteHashtags(note.hashtags));
+    setEditTagInput('');
+    setReminderMenuNoteId(null);
+  };
+
+  const commitEdit = (noteId: string) => {
+    const trimmedContent = editContent.trim();
+    const cleanTitle = deriveNoteTitle(trimmedContent, editTitle);
+    const pendingTag = normalizeHashtag(editTagInput);
+    const cleanHashtags = sanitizeNoteHashtags(
+      pendingTag ? [...editHashtags, pendingTag] : editHashtags
+    );
+    onUpdateNote(noteId, {
+      title: cleanTitle,
+      content: trimmedContent,
+      category: editCategory,
+      priority: editPriority,
+      hashtags: cleanHashtags,
+    });
+    setEditingNoteId(null);
+    setEditTagInput('');
+  };
+
+  return (
+    <main className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6 sm:space-y-8">
+      {/* Header Row */}
+      <header className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#1A2830] pb-6">
+        <div className="space-y-1.5 max-w-2xl">
+          <p className="text-xs font-mono text-[#2BB3C0] tabular-nums">
+            Idea Vault &amp; Auto-Reminders · {counts.active} active · {counts.due} due now · {counts.implemented} built
+          </p>
+          <h1 className="font-display text-3xl sm:text-5xl font-bold text-[#F1F5F6] leading-[1.03] [text-wrap:balance]">
+            Capture sparks before they slip
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onToggleAutoTag && (
+            <button
+              type="button"
+              data-testid="notes-settings-toggle-btn"
+              aria-expanded={settingsOpen}
+              onClick={() => setSettingsOpen((prev) => !prev)}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                settingsOpen
+                  ? 'bg-[#12242B] border-[#2BB3C0] text-[#7DE3ED]'
+                  : 'bg-[#0D1418] border-[#24353F] text-[#D7E2E7] hover:border-[#2BB3C0] hover:text-[#F1F5F6]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#2BB3C0]" aria-hidden="true" />
+              <span>Notes Settings</span>
+              <span aria-hidden="true" className="font-mono text-[11px] text-[#8CA0AB]">·</span>
+              <span className="font-mono text-[11px] text-[#8CA0AB]">
+                {autoTagEnabled ? 'Auto-Tag On' : 'Auto-Tag Off'}
+              </span>
+            </button>
+          )}
+          {notificationPermission !== 'unsupported' && (
+            <button
+              type="button"
+              onClick={() => void onToggleBrowserAlerts()}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                browserAlertsEnabled && notificationPermission === 'granted'
+                  ? 'bg-[#12242B] border-[#2BB3C0] text-[#7DE3ED]'
+                  : 'bg-[#0D1418] border-[#24353F] text-[#A2B3BC] hover:border-[#2BB3C0] hover:text-[#F1F5F6]'
+              }`}
+            >
+              {browserAlertsEnabled && notificationPermission === 'granted' ? (
+                <>
+                  <BellRing className="w-3.5 h-3.5 text-[#2BB3C0]" />
+                  <span>Browser Alerts: On</span>
+                </>
+              ) : (
+                <>
+                  <BellOff className="w-3.5 h-3.5 text-[#7D939E]" />
+                  <span>
+                    {notificationPermission === 'denied'
+                      ? 'Browser Alerts Blocked'
+                      : 'Enable Browser Alerts'}
+                  </span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Collapsible Idea Notes Settings Panel */}
+      {settingsOpen && onToggleAutoTag && (
+        <section
+          aria-label="Idea Notes settings"
+          data-testid="notes-settings-panel"
+          className="bg-[#0D1418] border border-[#24353F] rounded-xl p-4 sm:p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-[#1A2830] pb-3">
+            <div className="flex items-center gap-2">
+              <SlidersHorizontal className="w-4 h-4 text-[#2BB3C0]" aria-hidden="true" />
+              <h2 className="text-sm font-semibold text-[#F1F5F6]">Idea Notes Settings</h2>
+            </div>
+            <button
+              type="button"
+              aria-label="Close Idea Notes settings"
+              onClick={() => setSettingsOpen(false)}
+              className="p-1 text-[#8CA0AB] hover:text-[#F1F5F6] rounded cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="flex items-start justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Hash className="w-3.5 h-3.5 text-[#2BB3C0]" aria-hidden="true" />
+                <span className="text-sm font-medium text-[#F1F5F6]">
+                  Auto-Tagging (#Hashtags)
+                </span>
+              </div>
+              <p className="text-xs text-[#8CA0AB] leading-relaxed">
+                {autoTagEnabled
+                  ? 'ON: Automatically adds relevant #hashtags to new notes based on category, content keywords, and your creator niche.'
+                  : 'OFF: New notes save cleanly without automatic #hashtags unless you type or add tags manually.'}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoTagEnabled}
+              data-testid="notes-auto-tag-toggle"
+              onClick={() => onToggleAutoTag(!autoTagEnabled)}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                autoTagEnabled
+                  ? 'bg-[#2BB3C0] border-[#2BB3C0]'
+                  : 'bg-[#111B21] border-[#2C404C]'
+              }`}
+            >
+              <span className="sr-only">Toggle Auto-Tagging</span>
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                  autoTagEnabled ? 'translate-x-5.5 bg-[#070B0E]' : 'translate-x-1 bg-[#8CA0AB]'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="pt-3 border-t border-[#1A2830] flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <p className="text-xs text-[#A2B3BC]">
+                {untaggedNotesCount > 0
+                  ? `${untaggedNotesCount} active note${untaggedNotesCount === 1 ? '' : 's'} currently have no #hashtags.`
+                  : 'Every active note already has #hashtags assigned.'}
+              </p>
+              {batchTagFeedback && (
+                <p data-testid="notes-autotag-feedback" className="text-xs text-[#6EE7B7]">
+                  {batchTagFeedback}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {onBatchAutoTagNotes && (
+                <button
+                  type="button"
+                  data-testid="notes-autotag-existing-btn"
+                  onClick={() => {
+                    const updated = onBatchAutoTagNotes(
+                      untaggedNotesCount > 0 ? 'untagged' : 'all'
+                    );
+                    setBatchTagFeedback(
+                      updated > 0
+                        ? `Added #hashtags to ${updated} note${updated === 1 ? '' : 's'}.`
+                        : 'All active notes are already tagged.'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>
+                    {untaggedNotesCount > 0
+                      ? `Auto-tag ${untaggedNotesCount} untagged`
+                      : 'Refresh all active tags'}
+                  </span>
+                </button>
+              )}
+
+              {onOpenStudioSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenStudioSettings}
+                  className="px-3 py-1.5 text-xs font-medium text-[#D7E2E7] bg-[#090F13] border border-[#24353F] hover:border-[#2BB3C0] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Open Studio Settings
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Zero-Friction Inline Quick-Dump Composer */}
+      <section
+        aria-label="Capture a new idea note"
+        className="bg-[#0D1418] border border-[#1E2E37] rounded-xl p-4 sm:p-6 space-y-4"
+      >
+        <form onSubmit={handleQuickSave} className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <label
+              htmlFor="notes-inline-input"
+              className="text-sm font-semibold text-[#F1F5F6]"
+            >
+              Drop an idea right now
+            </label>
+            <VoiceDictationButton
+              label="Dictate Idea"
+              compact
+              hideInlineError
+              onStatusChange={(nextStatus, detail) => {
+                setDictationStatus(nextStatus);
+                if (nextStatus === 'error') {
+                  setDictationError(detail || 'Could not capture microphone audio.');
+                } else if (nextStatus !== 'idle') {
+                  setDictationError(null);
+                }
+              }}
+              onTranscript={(text) => {
+                setDraftContent((prev) => mergeTranscriptText(prev, text));
+                setDraftError(null);
+              }}
+            />
+          </div>
+
+          {dictationStatus === 'listening' && (
+            <div
+              role="status"
+              className="flex items-center gap-2 px-3 py-2 text-xs text-[#FCA5A5] bg-[#EF4444]/10 border border-[#EF4444]/35 rounded-md"
+            >
+              <Mic className="w-3.5 h-3.5 shrink-0 text-[#F87171]" />
+              <span>Listening... speak naturally, then click the red button to transcribe.</span>
+            </div>
+          )}
+
+          {dictationStatus === 'transcribing' && (
+            <div
+              role="status"
+              className="flex items-center gap-2 px-3 py-2 text-xs text-[#7DE3ED] bg-[#2BB3C0]/10 border border-[#2BB3C0]/35 rounded-md"
+            >
+              <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-[#2BB3C0]" />
+              <span>Transcribing your voice note...</span>
+            </div>
+          )}
+
+          {dictationError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 px-3 py-2 text-xs text-[#FCA5A5] bg-[#EF4444]/10 border border-[#EF4444]/35 rounded-md"
+            >
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#F87171]" />
+              <span className="flex-1">{dictationError}</span>
+              <button
+                type="button"
+                aria-label="Dismiss microphone error"
+                onClick={() => setDictationError(null)}
+                className="text-[#FCA5A5] hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <AutoResizeTextarea
+            ref={draftTextareaRef}
+            id="notes-inline-input"
+            rows={3}
+            minHeight={88}
+            maxHeight={420}
+            value={draftContent}
+            onChange={(e) => {
+              setDraftContent(e.target.value);
+              if (draftError) setDraftError(null);
+            }}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                handleQuickSave();
+              }
+            }}
+            placeholder="Write a raw hook, shot idea, lighting trick, or random thought—no formatting needed..."
+            className={`w-full px-3.5 py-3 text-base sm:text-sm text-[#F1F5F6] placeholder:text-[#5B707B] bg-[#090F13] border rounded-md leading-relaxed focus:outline-none transition-colors ${
+              dictationStatus === 'listening'
+                ? 'border-[#EF4444]/60'
+                : dictationStatus === 'transcribing'
+                  ? 'border-[#2BB3C0]/60'
+                  : 'border-[#24353F] focus:border-[#2BB3C0]'
+            }`}
+          />
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+            <div className="lg:col-span-4 space-y-1.5">
+              <span className="block text-xs text-[#8CA0AB]">Category</span>
+              <div className="flex flex-wrap gap-1.5">
+                {CATEGORIES.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setDraftCategory(cat)}
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                      draftCategory === cat
+                        ? 'bg-[#172832] border-[#2BB3C0] text-[#F1F5F6]'
+                        : 'bg-[#090F13] border-[#1E2E37] text-[#8CA0AB] hover:text-[#F1F5F6]'
+                    }`}
+                  >
+                    {IDEA_NOTE_CATEGORY_LABELS[cat]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="lg:col-span-3 space-y-1.5">
+              <span className="block text-xs text-[#8CA0AB]">Importance</span>
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Note importance">
+                {PRIORITIES.map((prio) => (
+                  <button
+                    key={prio}
+                    type="button"
+                    onClick={() => setDraftPriority(prio)}
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                      draftPriority === prio
+                        ? prio === 'important'
+                          ? 'bg-[#F28C28]/20 border-[#F28C28] text-[#F28C28] font-semibold'
+                          : prio === 'low'
+                            ? 'bg-[#17232A] border-[#4E6572] text-[#C6D4DB]'
+                            : 'bg-[#12242C] border-[#2BB3C0] text-[#7DE3ED]'
+                        : 'bg-[#090F13] border-[#1E2E37] text-[#8CA0AB] hover:text-[#F1F5F6]'
+                    }`}
+                  >
+                    {IDEA_NOTE_PRIORITY_LABELS[prio]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="lg:col-span-3 space-y-1.5">
+              <span className="block text-xs text-[#8CA0AB]">Automatic Reminder</span>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_REMINDERS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setDraftReminder(opt.id);
+                      setDraftError(null);
+                    }}
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                      draftReminder === opt.id
+                        ? 'bg-[#F28C28] border-[#F28C28] text-[#070B0E] font-semibold'
+                        : 'bg-[#090F13] border-[#1E2E37] text-[#A2B3BC] hover:border-[#2BB3C0] hover:text-[#F1F5F6]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {draftReminder === 'custom' && (
+                <input
+                  type="datetime-local"
+                  aria-label="Custom reminder date and time"
+                  value={draftCustomTime}
+                  onChange={(e) => setDraftCustomTime(e.target.value)}
+                  className="mt-2 w-full min-h-[40px] px-3 py-1.5 text-xs font-mono text-[#F1F5F6] bg-[#090F13] border border-[#24353F] rounded-md focus:outline-none focus:border-[#2BB3C0]"
+                />
+              )}
+            </div>
+
+            <div className="lg:col-span-2 flex justify-end">
+              <button
+                type="submit"
+                className="w-full lg:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-5 py-2 text-sm font-semibold text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Check className="w-4 h-4" />
+                <span>Save Idea</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Live Auto-Tagging & Manual #Hashtag Row */}
+          {(previewAutoTags.length > 0 || draftCustomTags.length > 0 || draftContent.trim().length > 0) && (
+            <div
+              data-testid="notes-composer-tag-preview"
+              className="flex flex-wrap items-center gap-2 px-3 py-2 bg-[#090F13] border border-[#1A2830] rounded-md"
+            >
+              <span className="inline-flex items-center gap-1 text-[11px] font-mono text-[#2BB3C0]">
+                <Hash className="w-3 h-3" aria-hidden="true" />
+                <span>{autoTagEnabled ? 'Auto #tags:' : 'Manual #tags:'}</span>
+              </span>
+
+              {previewAutoTags.map((tag) => {
+                const isCustom = draftCustomTags.includes(tag);
+                return isCustom ? (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() =>
+                      setDraftCustomTags((prev) => prev.filter((item) => item !== tag))
+                    }
+                    title="Remove custom tag"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono text-[#F1F5F6] bg-[#172832] border border-[#2BB3C0]/60 rounded-md cursor-pointer"
+                  >
+                    <span>{tag}</span>
+                    <X className="w-2.5 h-2.5 text-[#8CA0AB]" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <span
+                    key={tag}
+                    className="px-1.5 py-0.5 text-[11px] font-mono text-[#7DE3ED]"
+                  >
+                    {tag}
+                  </span>
+                );
+              })}
+
+              <div className="inline-flex items-center gap-1 ml-auto">
+                <input
+                  type="text"
+                  aria-label="Add custom hashtag before saving"
+                  value={draftTagInput}
+                  onChange={(e) => setDraftTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ',') {
+                      e.preventDefault();
+                      addDraftCustomTag();
+                    }
+                  }}
+                  placeholder="+ #tag"
+                  className="w-24 px-2 py-1 text-[11px] font-mono text-[#F1F5F6] placeholder:text-[#5B707B] bg-[#0D1418] border border-[#24353F] rounded focus:outline-none focus:border-[#2BB3C0]"
+                />
+                {draftTagInput.trim() && (
+                  <button
+                    type="button"
+                    onClick={addDraftCustomTag}
+                    className="px-2 py-1 text-[11px] font-medium text-[#070B0E] bg-[#2BB3C0] rounded cursor-pointer"
+                  >
+                    Add
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#1A2830]">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex items-center gap-2 text-xs text-[#8CA0AB]">
+                <DeviceIcon device={activeCaptureDevice} className="w-3.5 h-3.5 text-[#2BB3C0]" />
+                <span>Tagging new notes as:</span>
+                <select
+                  aria-label="This device label"
+                  data-testid="note-device-selector"
+                  value={deviceOverride}
+                  onChange={(e) => onChangeDeviceOverride(e.target.value as DeviceOverrideOption)}
+                  className="px-2 py-1 text-xs font-medium text-[#F1F5F6] bg-[#090F13] border border-[#24353F] rounded-md focus:outline-none focus:border-[#2BB3C0] cursor-pointer"
+                >
+                  <option value="auto">
+                    Auto ({NOTE_CAPTURE_DEVICE_LABELS[activeCaptureDevice]})
+                  </option>
+                  <option value="iphone">iPhone</option>
+                  <option value="phone">Phone</option>
+                  <option value="ipad">iPad</option>
+                  <option value="laptop">Laptop</option>
+                  <option value="desktop">Desktop</option>
+                </select>
+              </div>
+
+              {onToggleAutoTag && (
+                <button
+                  type="button"
+                  data-testid="notes-composer-autotag-toggle"
+                  aria-pressed={autoTagEnabled}
+                  onClick={() => onToggleAutoTag(!autoTagEnabled)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                    autoTagEnabled
+                      ? 'bg-[#10242A] border-[#2BB3C0]/60 text-[#7DE3ED]'
+                      : 'bg-[#090F13] border-[#24353F] text-[#8CA0AB] hover:text-[#F1F5F6]'
+                  }`}
+                >
+                  <Hash className="w-3 h-3 text-[#2BB3C0]" aria-hidden="true" />
+                  <span>{autoTagEnabled ? 'Auto-Tag: On' : 'Auto-Tag: Off'}</span>
+                </button>
+              )}
+            </div>
+            <span className="text-[11px] font-mono text-[#6D828D]">
+              Saved automatically on every note
+            </span>
+          </div>
+
+          {draftError && (
+            <p role="alert" className="text-xs text-[#FCA5A5]">
+              {draftError}
+            </p>
+          )}
+        </form>
+      </section>
+
+      {/* Automatic Forgotten-Spark Resurfacer (for stale active notes >48h without a scheduled reminder) */}
+      {resurfacedNote && (
+        <section
+          aria-label="Resurfaced forgotten idea"
+          className="bg-[#0F1A20] border border-[#2BB3C0]/40 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 text-xs text-[#2BB3C0]">
+              <span className="font-semibold">Resurfaced Idea</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#A2B3BC] font-mono tabular-nums">
+                Saved {formatRelativeAge(resurfacedNote.createdAt, nowMs)} without a reminder
+              </span>
+              {formatCaptureDeviceLabel(resurfacedNote.createdDevice) && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#A2B3BC]">
+                    <DeviceIcon device={resurfacedNote.createdDevice} className="w-3 h-3 text-[#2BB3C0]" />
+                    <span>{formatCaptureDeviceLabel(resurfacedNote.createdDevice)}</span>
+                  </span>
+                </>
+              )}
+            </div>
+            <h2 className="text-base font-semibold text-[#F1F5F6]">{resurfacedNote.title}</h2>
+            {resurfacedNote.content && resurfacedNote.content !== resurfacedNote.title && (
+              <p className="text-sm text-[#A2B3BC] line-clamp-2">{resurfacedNote.content}</p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onSendToBrainstorm(resurfacedNote)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <span>Build in Brainstorm</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              data-testid="resurfaced-send-carousel-btn"
+              onClick={() => onSendToCarousel(resurfacedNote)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#7DE3ED] bg-[#10242A] border border-[#2BB3C0]/55 hover:bg-[#153139] hover:border-[#2BB3C0] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Layers className="w-3.5 h-3.5 text-[#2BB3C0]" />
+              <span>Send to Carousel Ideas</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSnoozeNote(resurfacedNote.id, 'tomorrow_9am')}
+              className="px-3 py-2 text-xs font-medium text-[#D7E2E7] bg-[#0D1418] border border-[#24353F] hover:border-[#2BB3C0] rounded-md cursor-pointer whitespace-nowrap"
+            >
+              Remind Tomorrow
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Segmented Status Filter + Search Row */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="Filter idea notes"
+          className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#0D1418] border border-[#1E2E37] rounded-lg"
+        >
+          {(
+            [
+              { id: 'active', label: `Active (${counts.active})` },
+              { id: 'important', label: `Important (${counts.important})` },
+              { id: 'low', label: `Less Important (${counts.low})` },
+              { id: 'due', label: `Due Now (${counts.due})` },
+              { id: 'pinned', label: `Pinned (${counts.pinned})` },
+              { id: 'implemented', label: `Built (${counts.implemented})` },
+              { id: 'all', label: `All (${counts.all})` },
+            ] as Array<{ id: StatusFilter; label: string }>
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === tab.id}
+              onClick={() => setStatusFilter(tab.id)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                statusFilter === tab.id
+                  ? 'bg-[#172832] text-[#F1F5F6]'
+                  : 'text-[#8CA0AB] hover:text-[#F1F5F6]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <div className="relative flex-1 sm:w-64">
+            <Search
+              className="w-4 h-4 text-[#6D828D] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              aria-label="Search idea notes"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search notes..."
+              className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-sm text-[#F1F5F6] placeholder:text-[#5B707B] bg-[#0D1418] border border-[#1E2E37] rounded-md focus:outline-none focus:border-[#2BB3C0]"
+            />
+          </div>
+
+          <select
+            aria-label="Filter by category"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value as IdeaNoteCategory | 'all')}
+            className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-[#D7E2E7] bg-[#0D1418] border border-[#1E2E37] rounded-md focus:outline-none focus:border-[#2BB3C0] cursor-pointer"
+          >
+            <option value="all">All Categories</option>
+            {CATEGORIES.map((cat) => (
+              <option key={cat} value={cat}>
+                {IDEA_NOTE_CATEGORY_LABELS[cat]}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by device"
+            value={deviceFilter}
+            onChange={(e) => setDeviceFilter(e.target.value as NoteCaptureDevice | 'all')}
+            className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-[#D7E2E7] bg-[#0D1418] border border-[#1E2E37] rounded-md focus:outline-none focus:border-[#2BB3C0] cursor-pointer"
+          >
+            <option value="all">All Devices</option>
+            <option value="iphone">iPhone</option>
+            <option value="phone">Phone</option>
+            <option value="ipad">iPad</option>
+            <option value="laptop">Laptop</option>
+            <option value="desktop">Desktop</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Hashtag Filter Strip */}
+      {(hashtagCounts.length > 0 || activeTagFilter !== 'all') && (
+        <div
+          data-testid="notes-hashtag-filter-bar"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-[#8CA0AB] mr-1">
+            <Hash className="w-3.5 h-3.5 text-[#2BB3C0]" aria-hidden="true" />
+            <span>Tags:</span>
+          </span>
+          <button
+            type="button"
+            aria-pressed={activeTagFilter === 'all'}
+            onClick={() => setActiveTagFilter('all')}
+            className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+              activeTagFilter === 'all'
+                ? 'bg-[#172832] border-[#2BB3C0] text-[#F1F5F6]'
+                : 'bg-[#0D1418] border-[#1E2E37] text-[#8CA0AB] hover:text-[#F1F5F6]'
+            }`}
+          >
+            All tags
+          </button>
+          {hashtagCounts.slice(0, 14).map(({ tag, count }) => {
+            const active = activeTagFilter === tag;
+            return (
+              <button
+                key={tag}
+                type="button"
+                data-testid={`notes-filter-tag-${tag.slice(1)}`}
+                aria-pressed={active}
+                onClick={() => setActiveTagFilter((curr) => (curr === tag ? 'all' : tag))}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-mono rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-[#12242B] border-[#2BB3C0] text-[#7DE3ED]'
+                    : 'bg-[#0D1418] border-[#1E2E37] text-[#A2B3BC] hover:border-[#2BB3C0] hover:text-[#F1F5F6]'
+                }`}
+              >
+                <span>{tag}</span>
+                <span className="text-[10px] text-[#6D828D] tabular-nums">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Notes List */}
+      {visibleNotes.length === 0 ? (
+        <div className="bg-[#0D1418] border border-[#1E2E37] rounded-xl p-8 sm:p-12 text-center space-y-2">
+          <p className="text-base font-semibold text-[#F1F5F6]">
+            {notes.length === 0
+              ? 'Your idea vault is ready for your next spark'
+              : 'No notes match this filter'}
+          </p>
+          <p className="text-sm text-[#8CA0AB] max-w-md mx-auto">
+            {notes.length === 0
+              ? 'Type or dictate a thought above—or press ⌘K / tap Quick Note from anywhere in the studio. We will remind you automatically.'
+              : 'Try switching back to Active or All notes, or clear your search query.'}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {visibleNotes.map((note) => {
+            const isDue = isNoteReminderDue(note, nowMs);
+            const isDone = note.status === 'implemented';
+            const isEditing = editingNoteId === note.id;
+            const reminderOpen = reminderMenuNoteId === note.id;
+            const calendarOpen = calendarMenuNoteId === note.id;
+            const reminderLabel = formatReminderStatus(note, nowMs);
+            const scheduledDates = getScheduledDatesForNote(calendarTasks, note.id);
+            const tomorrowKey = addDaysToDateKey(todayKey, 1);
+            const in3DaysKey = addDaysToDateKey(todayKey, 3);
+
+            return (
+              <article
+                key={note.id}
+                className={`bg-[#0D1418] border rounded-xl p-4 sm:p-5 transition-colors space-y-3 ${
+                  isDue
+                    ? 'border-[#F28C28]/60'
+                    : note.pinned && !isDone
+                      ? 'border-[#2BB3C0]/45'
+                      : 'border-[#1E2E37]'
+                }`}
+              >
+                {isEditing ? (
+                  <div className="space-y-3">
+                    <AutoResizeTextarea
+                      rows={1}
+                      minHeight={38}
+                      maxHeight={140}
+                      aria-label="Edit note title"
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      className="w-full px-3 py-2 text-sm font-semibold text-[#F1F5F6] bg-[#090F13] border border-[#24353F] rounded-md focus:outline-none focus:border-[#2BB3C0]"
+                    />
+                    <AutoResizeTextarea
+                      ref={editTextareaRef}
+                      rows={4}
+                      minHeight={108}
+                      maxHeight={480}
+                      aria-label="Edit note details"
+                      value={editContent}
+                      onChange={(e) => setEditContent(e.target.value)}
+                      className="w-full px-3 py-2 text-sm text-[#E2EBEE] bg-[#090F13] border border-[#24353F] rounded-md leading-relaxed focus:outline-none focus:border-[#2BB3C0]"
+                    />
+                    {/* Edit Hashtags Row */}
+                    <div
+                      data-testid="note-edit-hashtags"
+                      className="space-y-2 p-2.5 bg-[#090F13] border border-[#1E2E37] rounded-md"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-[#8CA0AB]">
+                          <Hash className="w-3.5 h-3.5 text-[#2BB3C0]" aria-hidden="true" />
+                          <span>Hashtags</span>
+                        </span>
+                        <button
+                          type="button"
+                          data-testid={`note-edit-autotag-${note.id}`}
+                          onClick={() => {
+                            const suggested = generateNoteHashtags({
+                              title: editTitle,
+                              content: editContent,
+                              category: editCategory,
+                              niche: creatorNiche,
+                            });
+                            setEditHashtags((prev) => mergeNoteHashtags(prev, suggested));
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#7DE3ED] bg-[#10242A] border border-[#2BB3C0]/55 hover:border-[#2BB3C0] rounded cursor-pointer whitespace-nowrap"
+                        >
+                          <Sparkles className="w-3 h-3" aria-hidden="true" />
+                          <span>Auto-generate #tags</span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {editHashtags.map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() =>
+                              setEditHashtags((prev) => prev.filter((item) => item !== tag))
+                            }
+                            title={`Remove ${tag}`}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-mono text-[#7DE3ED] bg-[#12242B] border border-[#24353F] hover:border-[#F28C28] rounded-md cursor-pointer"
+                          >
+                            <span>{tag}</span>
+                            <X className="w-3 h-3 text-[#8CA0AB]" aria-hidden="true" />
+                          </button>
+                        ))}
+
+                        <div className="inline-flex items-center gap-1">
+                          <input
+                            type="text"
+                            aria-label="Add hashtag to note"
+                            value={editTagInput}
+                            onChange={(e) => setEditTagInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ',') {
+                                e.preventDefault();
+                                addEditTag();
+                              }
+                            }}
+                            placeholder="Add #tag..."
+                            className="w-28 px-2 py-1 text-xs font-mono text-[#F1F5F6] placeholder:text-[#5B707B] bg-[#0D1418] border border-[#24353F] rounded focus:outline-none focus:border-[#2BB3C0]"
+                          />
+                          <button
+                            type="button"
+                            onClick={addEditTag}
+                            className="px-2 py-1 text-xs font-medium text-[#D7E2E7] bg-[#0D1418] border border-[#24353F] hover:border-[#2BB3C0] rounded cursor-pointer"
+                          >
+                            Add
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="flex flex-wrap gap-1.5">
+                          {CATEGORIES.map((cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => setEditCategory(cat)}
+                              className={`px-2.5 py-1 text-xs rounded-md border cursor-pointer ${
+                                editCategory === cat
+                                  ? 'bg-[#172832] border-[#2BB3C0] text-[#F1F5F6]'
+                                  : 'bg-[#090F13] border-[#1E2E37] text-[#8CA0AB]'
+                              }`}
+                            >
+                              {IDEA_NOTE_CATEGORY_LABELS[cat]}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {PRIORITIES.map((prio) => (
+                            <button
+                              key={prio}
+                              type="button"
+                              onClick={() => setEditPriority(prio)}
+                              className={`px-2 py-1 text-xs rounded-md border cursor-pointer ${
+                                editPriority === prio
+                                  ? prio === 'important'
+                                    ? 'bg-[#F28C28]/20 border-[#F28C28] text-[#F28C28] font-semibold'
+                                    : prio === 'low'
+                                      ? 'bg-[#17232A] border-[#4E6572] text-[#C6D4DB]'
+                                      : 'bg-[#12242C] border-[#2BB3C0] text-[#7DE3ED]'
+                                  : 'bg-[#090F13] border-[#1E2E37] text-[#8CA0AB]'
+                              }`}
+                            >
+                              {IDEA_NOTE_PRIORITY_LABELS[prio]}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingNoteId(null)}
+                          className="px-3 py-1.5 text-xs text-[#8CA0AB] hover:text-[#F1F5F6] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => commitEdit(note.id)}
+                          className="inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Save Changes
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {/* Top Metadata + Primary Text */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-1.5 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#8CA0AB]">
+                          <span
+                            className={`inline-flex items-center gap-1 font-mono font-semibold ${
+                              getNotePriority(note) === 'important'
+                                ? 'text-[#F28C28]'
+                                : getNotePriority(note) === 'low'
+                                  ? 'text-[#6D828D]'
+                                  : 'text-[#2BB3C0]'
+                            }`}
+                          >
+                            <Flag className="w-3 h-3" aria-hidden="true" />
+                            <span>{IDEA_NOTE_PRIORITY_LABELS[getNotePriority(note)]}</span>
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-medium text-[#A2B3BC]">
+                            {IDEA_NOTE_CATEGORY_LABELS[note.category]}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums">
+                            {formatRelativeAge(note.createdAt, nowMs)}
+                          </span>
+                          {formatCaptureDeviceLabel(note.createdDevice) && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                data-testid="note-device-badge"
+                                className="inline-flex items-center gap-1 text-[#C6D4DB] font-medium"
+                              >
+                                <DeviceIcon device={note.createdDevice} className="w-3 h-3 text-[#2BB3C0]" />
+                                <span>{formatCaptureDeviceLabel(note.createdDevice)}</span>
+                              </span>
+                            </>
+                          )}
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className={`inline-flex items-center gap-1 font-mono tabular-nums ${
+                              isDue
+                                ? 'text-[#F28C28] font-medium'
+                                : isDone
+                                  ? 'text-[#6EE7B7]'
+                                  : 'text-[#8CA0AB]'
+                            }`}
+                          >
+                            {isDue ? (
+                              <BellRing className="w-3 h-3" aria-hidden="true" />
+                            ) : (
+                              <Bell className="w-3 h-3" aria-hidden="true" />
+                            )}
+                            {reminderLabel}
+                          </span>
+                          {note.pinned && !isDone && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-[#2BB3C0] font-medium">Pinned</span>
+                            </>
+                          )}
+                          {scheduledDates.length > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <button
+                                type="button"
+                                data-testid={`vault-note-scheduled-${note.id}`}
+                                onClick={() => onOpenCalendarDate?.(scheduledDates[0])}
+                                className="inline-flex items-center gap-1 font-mono text-[#34D399] hover:text-[#6EE7B7] cursor-pointer"
+                              >
+                                <CalendarDays className="w-3 h-3" aria-hidden="true" />
+                                <span>
+                                  On Calendar: {formatRelativeDayBadge(scheduledDates[0], todayKey)}
+                                  {scheduledDates.length > 1
+                                    ? ` (+${scheduledDates.length - 1})`
+                                    : ''}
+                                </span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+
+                        <h3
+                          className={`text-base font-semibold leading-snug ${
+                            isDone ? 'line-through text-[#7D939E]' : 'text-[#F1F5F6]'
+                          }`}
+                        >
+                          {note.title}
+                        </h3>
+
+                        {note.content && note.content.trim() !== note.title.trim() && (
+                          <p
+                            className={`text-sm whitespace-pre-wrap leading-relaxed ${
+                              isDone ? 'text-[#6D828D]' : 'text-[#C6D4DB]'
+                            }`}
+                          >
+                            {note.content}
+                          </p>
+                        )}
+
+                        {sanitizeNoteHashtags(note.hashtags).length > 0 && (
+                          <div
+                            data-testid="note-hashtags-list"
+                            className="flex flex-wrap items-center gap-1.5 pt-1"
+                          >
+                            {sanitizeNoteHashtags(note.hashtags).map((tag) => {
+                              const selected = activeTagFilter === tag;
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  onClick={() =>
+                                    setActiveTagFilter((curr) => (curr === tag ? 'all' : tag))
+                                  }
+                                  title={`Filter notes by ${tag}`}
+                                  className={`px-2 py-0.5 text-[11px] font-mono rounded-md border transition-colors cursor-pointer ${
+                                    selected
+                                      ? 'bg-[#12242B] border-[#2BB3C0] text-[#7DE3ED]'
+                                      : 'bg-[#090F13] border-[#1E2E37] text-[#2BB3C0] hover:border-[#2BB3C0] hover:text-[#7DE3ED]'
+                                  }`}
+                                >
+                                  {tag}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          aria-label={note.pinned ? `Unpin '${note.title}'` : `Pin '${note.title}'`}
+                          title={note.pinned ? 'Unpin idea' : 'Pin idea'}
+                          onClick={() => onUpdateNote(note.id, { pinned: !note.pinned })}
+                          className={`p-2 rounded-md transition-colors cursor-pointer ${
+                            note.pinned
+                              ? 'text-[#2BB3C0] bg-[#13252D]'
+                              : 'text-[#6D828D] hover:text-[#F1F5F6] hover:bg-[#111B21]'
+                          }`}
+                        >
+                          <Pin className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Edit '${note.title}'`}
+                          title="Edit note"
+                          onClick={() => startEditing(note)}
+                          className="p-2 text-[#6D828D] hover:text-[#F1F5F6] hover:bg-[#111B21] rounded-md transition-colors cursor-pointer"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete '${note.title}'`}
+                          title="Delete note"
+                          onClick={() => onDeleteNote(note.id)}
+                          className="p-2 text-[#6D828D] hover:text-[#FCA5A5] hover:bg-[#EF4444]/10 rounded-md transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Action Footer */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#1A2830]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!isDone && (
+                          <button
+                            type="button"
+                            onClick={() => onSendToBrainstorm(note)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#070B0E] bg-[#F28C28] hover:bg-[#FF9E3D] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <span>Send to Brainstorm</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          data-testid={`note-send-carousel-${note.id}`}
+                          onClick={() => onSendToCarousel(note)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#7DE3ED] bg-[#10242A] border border-[#2BB3C0]/55 hover:bg-[#153139] hover:border-[#2BB3C0] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Layers className="w-3.5 h-3.5 text-[#2BB3C0]" />
+                          <span>Send to Carousel Ideas</span>
+                        </button>
+
+                        {!isDone && onAttachNoteToCalendar && (
+                          <button
+                            type="button"
+                            data-testid={`note-add-to-calendar-${note.id}`}
+                            aria-expanded={calendarOpen}
+                            onClick={() => {
+                              if (calendarOpen) {
+                                setCalendarMenuNoteId(null);
+                              } else {
+                                setCalendarMenuNoteId(note.id);
+                                setReminderMenuNoteId(null);
+                                setCalendarPickDate(todayKey);
+                                setCalendarPickCategory(
+                                  inferCalendarCategoryFromNoteCategory(note.category)
+                                );
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                              calendarOpen
+                                ? 'text-[#7DE3ED] bg-[#13252D] border-[#2BB3C0]'
+                                : 'text-[#D7E2E7] bg-[#090F13] border-[#24353F] hover:border-[#2BB3C0]'
+                            }`}
+                          >
+                            <CalendarPlus className="w-3.5 h-3.5 text-[#2BB3C0]" />
+                            <span>Add to Calendar</span>
+                          </button>
+                        )}
+
+                        {!isDone && (
+                          <button
+                            type="button"
+                            aria-expanded={reminderOpen}
+                            onClick={() => {
+                              setCalendarMenuNoteId(null);
+                              setReminderMenuNoteId((prev) => (prev === note.id ? null : note.id));
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#D7E2E7] bg-[#090F13] border border-[#24353F] hover:border-[#2BB3C0] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Clock className="w-3.5 h-3.5 text-[#2BB3C0]" />
+                            <span>{isDue ? 'Snooze Reminder' : 'Set Reminder'}</span>
+                          </button>
+                        )}
+
+                        {!isDone && (
+                          <div
+                            className="inline-flex items-center gap-1"
+                            role="group"
+                            aria-label={`Set importance for ${note.title}`}
+                          >
+                            {PRIORITIES.map((prio) => (
+                              <button
+                                key={prio}
+                                type="button"
+                                onClick={() => onUpdateNote(note.id, { priority: prio })}
+                                className={`px-2 py-1 text-[11px] font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                                  getNotePriority(note) === prio
+                                    ? prio === 'important'
+                                      ? 'bg-[#F28C28]/20 border-[#F28C28] text-[#F28C28] font-semibold'
+                                      : prio === 'low'
+                                        ? 'bg-[#17232A] border-[#4E6572] text-[#C6D4DB]'
+                                        : 'bg-[#12242C] border-[#2BB3C0] text-[#7DE3ED]'
+                                    : 'bg-[#090F13] border-[#1E2E37] text-[#6D828D] hover:text-[#E2EBEE]'
+                                }`}
+                              >
+                                {prio === 'low' ? 'Less' : IDEA_NOTE_PRIORITY_LABELS[prio]}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateNote(note.id, {
+                            status: isDone ? 'inbox' : 'implemented',
+                            remindAt: isDone ? computeReminderPreset('auto_24h', nowMs) : null,
+                          })
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                          isDone
+                            ? 'text-[#D7E2E7] bg-[#090F13] border-[#24353F] hover:border-[#2BB3C0]'
+                            : 'text-[#86EFAC] bg-[#090F13] border-[#1E3B2B] hover:border-[#34D399]'
+                        }`}
+                      >
+                        {isDone ? (
+                          <>
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Reopen Idea</span>
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Mark Implemented</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Inline Attach-to-Calendar Day Picker */}
+                    {calendarOpen && !isDone && onAttachNoteToCalendar && (
+                      <div
+                        data-testid={`note-calendar-picker-${note.id}`}
+                        className="pt-3 border-t border-[#1A2830] flex flex-wrap items-center gap-2"
+                      >
+                        <span className="text-xs text-[#8CA0AB]">Attach to day:</span>
+                        <button
+                          type="button"
+                          onClick={() => setCalendarPickDate(todayKey)}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-md border cursor-pointer whitespace-nowrap ${
+                            calendarPickDate === todayKey
+                              ? 'bg-[#12242C] border-[#2BB3C0] text-[#7DE3ED]'
+                              : 'bg-[#090F13] border-[#24353F] text-[#D7E2E7] hover:border-[#2BB3C0]'
+                          }`}
+                        >
+                          Today
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCalendarPickDate(tomorrowKey)}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-md border cursor-pointer whitespace-nowrap ${
+                            calendarPickDate === tomorrowKey
+                              ? 'bg-[#12242C] border-[#2BB3C0] text-[#7DE3ED]'
+                              : 'bg-[#090F13] border-[#24353F] text-[#D7E2E7] hover:border-[#2BB3C0]'
+                          }`}
+                        >
+                          Tomorrow
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCalendarPickDate(in3DaysKey)}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-md border cursor-pointer whitespace-nowrap ${
+                            calendarPickDate === in3DaysKey
+                              ? 'bg-[#12242C] border-[#2BB3C0] text-[#7DE3ED]'
+                              : 'bg-[#090F13] border-[#24353F] text-[#D7E2E7] hover:border-[#2BB3C0]'
+                          }`}
+                        >
+                          +3 days
+                        </button>
+
+                        <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                          <input
+                            type="date"
+                            aria-label="Pick calendar date to attach this note"
+                            data-testid={`note-calendar-date-${note.id}`}
+                            value={calendarPickDate}
+                            onChange={(e) => setCalendarPickDate(e.target.value)}
+                            className="px-2.5 py-1 text-xs font-mono text-[#F1F5F6] bg-[#090F13] border border-[#24353F] rounded-md focus:outline-none focus:border-[#2BB3C0]"
+                          />
+                          <select
+                            aria-label="Calendar category"
+                            value={calendarPickCategory}
+                            onChange={(e) =>
+                              setCalendarPickCategory(e.target.value as CalendarPlanCategory)
+                            }
+                            className="px-2.5 py-1 text-xs text-[#D7E2E7] bg-[#090F13] border border-[#24353F] rounded-md focus:outline-none focus:border-[#2BB3C0] cursor-pointer"
+                          >
+                            {CALENDAR_PLAN_CATEGORIES.map((cat) => (
+                              <option key={cat} value={cat}>
+                                {CALENDAR_CATEGORY_META[cat].shortLabel}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            data-testid={`note-calendar-confirm-${note.id}`}
+                            disabled={!calendarPickDate}
+                            onClick={() => {
+                              if (!calendarPickDate) return;
+                              onAttachNoteToCalendar(note, calendarPickDate, calendarPickCategory);
+                              setLastAttachedFeedback({ noteId: note.id, dateKey: calendarPickDate });
+                              setCalendarMenuNoteId(null);
+                            }}
+                            className="px-3 py-1 text-xs font-semibold text-[#070B0E] bg-[#2BB3C0] hover:bg-[#4AD1DF] rounded-md cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                          >
+                            Attach to Day
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {lastAttachedFeedback?.noteId === note.id && (
+                      <div className="pt-2 border-t border-[#1A2830] flex flex-wrap items-center justify-between gap-2 text-xs text-[#6EE7B7]">
+                        <span>
+                          Attached to calendar on{' '}
+                          <strong className="font-mono">{lastAttachedFeedback.dateKey}</strong>.
+                        </span>
+                        {onOpenCalendarDate && (
+                          <button
+                            type="button"
+                            data-testid={`note-view-on-calendar-${note.id}`}
+                            onClick={() => onOpenCalendarDate(lastAttachedFeedback.dateKey)}
+                            className="inline-flex items-center gap-1 font-semibold text-[#2BB3C0] hover:text-[#7DE3ED] cursor-pointer"
+                          >
+                            <span>View on Calendar</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Inline Snooze / Reminder Picker */}
+                    {reminderOpen && !isDone && (
+                      <div className="pt-2 border-t border-[#1A2830] flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs text-[#8CA0AB] mr-1">Remind:</span>
+                        {(
+                          [
+                            { id: '1h', label: '+1 hour' },
+                            { id: '3h', label: '+3 hours' },
+                            { id: 'tomorrow_9am', label: 'Tomorrow 9 AM' },
+                            { id: '3d', label: '+3 days' },
+                            { id: 'none', label: 'Clear reminder' },
+                          ] as Array<{ id: ReminderPreset; label: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              onSnoozeNote(note.id, opt.id);
+                              setReminderMenuNoteId(null);
+                            }}
+                            className="px-2.5 py-1 text-xs font-medium text-[#D7E2E7] bg-[#090F13] border border-[#24353F] hover:border-[#F28C28] hover:text-[#F28C28] rounded-md cursor-pointer whitespace-nowrap"
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                        <div className="flex items-center gap-1.5 ml-auto">
+                          <input
+                            type="datetime-local"
+                            aria-label="Pick custom reminder time"
+                            value={customEditReminder}
+                            onChange={(e) => setCustomEditReminder(e.target.value)}
+                            className="px-2 py-1 text-xs font-mono text-[#F1F5F6] bg-[#090F13] border border-[#24353F] rounded-md"
+                          />
+                          <button
+                            type="button"
+                            disabled={!customEditReminder}
+                            onClick={() => {
+                              const parsed = new Date(customEditReminder);
+                              if (!Number.isNaN(parsed.getTime())) {
+                                onSnoozeNote(note.id, 'none', parsed.toISOString());
+                                setCustomEditReminder('');
+                                setReminderMenuNoteId(null);
+                              }
+                            }}
+                            className="px-2.5 py-1 text-xs font-semibold text-[#070B0E] bg-[#2BB3C0] hover:bg-[#4AD1DF] rounded-md cursor-pointer disabled:opacity-40"
+                          >
+                            Set
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </main>
+  );
+};
