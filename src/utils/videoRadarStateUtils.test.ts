@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  canAutoTriggerSearchLoadMore,
   createInitialRadarControllerState,
   formatSearchSourceBannerText,
   mergeDeduplicatedReels,
@@ -9,6 +10,7 @@ import {
   reduceFilterChangeState,
   reduceSearchSubmitState,
   reduceTabChangeState,
+  shouldRenderVideoRadarSkeletons,
   sortSearchReels,
   toSearchApiSortParam,
 } from './videoRadarStateUtils.ts';
@@ -128,13 +130,62 @@ describe('videoRadarStateUtils', () => {
     assert.equal(
       formatSearchSourceBannerText({
         source: 'live_instagram',
-        shownCount: 24,
-        totalMatching: 24,
+        shownCount: 20,
+        totalMatching: 20,
         query: 'gimbal',
-        newlyAddedCount: 8,
+        newlyAddedCount: 18,
         livePageShown: 2,
+        liveCount: 18,
+        localCount: 2,
+        lane: 'popular',
       }),
-      'LIVE INSTAGRAM · +8 new videos pulled (Page 2)'
+      'LIVE INSTAGRAM · 18 new live + 2 library cached · Lane: Popular'
+    );
+  });
+
+  it('never renders skeletons when reels are loaded, even if initial loading flag is true', () => {
+    assert.equal(shouldRenderVideoRadarSkeletons(true, 0), true);
+    assert.equal(shouldRenderVideoRadarSkeletons(false, 0), false);
+    assert.equal(shouldRenderVideoRadarSkeletons(true, 10), false);
+    assert.equal(shouldRenderVideoRadarSkeletons(false, 10), false);
+  });
+
+  it('allows endless IntersectionObserver live pulls in Search mode unless exhausted or paused after empty batch', () => {
+    assert.equal(
+      canAutoTriggerSearchLoadMore({
+        activeMode: 'search',
+        hasMoreLocal: false,
+        canFetchMoreLive: true,
+        hasMoreSearch: true,
+      }),
+      true
+    );
+    assert.equal(
+      canAutoTriggerSearchLoadMore({
+        activeMode: 'search',
+        hasMoreLocal: false,
+        canFetchMoreLive: true,
+        hasMoreSearch: true,
+        pausedAfterEmpty: true,
+      }),
+      false
+    );
+    assert.equal(
+      canAutoTriggerSearchLoadMore({
+        activeMode: 'search',
+        hasMoreLocal: false,
+        canFetchMoreLive: false,
+        hasMoreSearch: false,
+      }),
+      false
+    );
+    assert.equal(
+      canAutoTriggerSearchLoadMore({
+        activeMode: 'feed',
+        hasMoreLocal: false,
+        canFetchMoreLive: true,
+      }),
+      true
     );
   });
 });

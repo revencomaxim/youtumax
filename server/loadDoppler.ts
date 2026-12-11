@@ -29,8 +29,14 @@ let latestDopplerStatus: DopplerStatusResult = {
   loadedCount: 0,
 };
 
+const latestDopplerSecrets = new Map<string, string>();
+
 export function getDopplerStatus(): DopplerStatusResult {
   return { ...latestDopplerStatus };
+}
+
+export function getDopplerSecret(key: string): string | undefined {
+  return latestDopplerSecrets.get(key);
 }
 
 function redactSecretSubstrings(text: string, token?: string): string {
@@ -183,6 +189,9 @@ export async function loadDopplerSecrets(
     }
 
     let loadedCount = 0;
+    if (useDefaultEnv) {
+      latestDopplerSecrets.clear();
+    }
     for (const [key, rawValue] of Object.entries(parsed as Record<string, unknown>)) {
       if (!key || DOPPLER_METADATA_KEYS.has(key)) continue;
       if (
@@ -193,6 +202,9 @@ export async function loadDopplerSecrets(
         continue;
       }
       const value = String(rawValue);
+      if (useDefaultEnv) {
+        latestDopplerSecrets.set(key, value);
+      }
       if (!targetEnv[key]) {
         targetEnv[key] = value;
         loadedCount += 1;

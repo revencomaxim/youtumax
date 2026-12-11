@@ -229,3 +229,169 @@ export function mergeSearchTags(
   if (cleanIncoming) add(cleanIncoming);
   return out.slice(0, 30);
 }
+
+export type UniversalSearchLane =
+  | 'popular'
+  | 'reels_search'
+  | 'hashtag'
+  | 'creator_snowball'
+  | 'suggested_terms';
+
+export interface UniversalSearchLaneState {
+  lane: UniversalSearchLane;
+  popular_cursor?: string | null;
+  reels_page?: number;
+  hashtag_page?: number;
+  suggested_terms?: string[];
+  suggested_index?: number;
+  creator_queue?: string[];
+  creator_index?: number;
+  creator_cursor?: string | null;
+  profiles_fetched?: boolean;
+}
+
+const VALID_LANES = new Set<UniversalSearchLane>([
+  'popular',
+  'reels_search',
+  'hashtag',
+  'creator_snowball',
+  'suggested_terms',
+]);
+
+export function createInitialUniversalLaneState(
+  intent: DetectedSearchIntent = 'topic',
+  livePage?: number
+): UniversalSearchLaneState {
+  if (typeof livePage === 'number' && Number.isFinite(livePage) && livePage >= 2) {
+    return {
+      lane: 'reels_search',
+      popular_cursor: null,
+      reels_page: Math.min(11, Math.max(1, Math.trunc(livePage))),
+      hashtag_page: 1,
+      suggested_terms: [],
+      suggested_index: 0,
+      creator_queue: [],
+      creator_index: 0,
+      creator_cursor: null,
+      profiles_fetched: false,
+    };
+  }
+  const startLane: UniversalSearchLane =
+    intent === 'hashtag'
+      ? 'hashtag'
+      : intent === 'creator'
+        ? 'creator_snowball'
+        : 'popular';
+  return {
+    lane: startLane,
+    popular_cursor: null,
+    reels_page: 1,
+    hashtag_page: 1,
+    suggested_terms: [],
+    suggested_index: 0,
+    creator_queue: [],
+    creator_index: 0,
+    creator_cursor: null,
+    profiles_fetched: false,
+  };
+}
+
+export function normalizeUniversalLaneState(
+  raw: unknown,
+  intent: DetectedSearchIntent = 'topic',
+  livePage?: number
+): UniversalSearchLaneState {
+  const defaults = createInitialUniversalLaneState(intent, livePage);
+  if (!raw || typeof raw !== 'object') return defaults;
+  const obj = raw as Record<string, unknown>;
+  const rawLane = typeof obj.lane === 'string' ? obj.lane.trim() : '';
+  const lane: UniversalSearchLane = VALID_LANES.has(rawLane as UniversalSearchLane)
+    ? (rawLane as UniversalSearchLane)
+    : defaults.lane;
+
+  const sanitizeStrings = (arr: unknown, max: number): string[] => {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of arr) {
+      if (typeof item !== 'string') continue;
+      const cleaned = item.trim().slice(0, 100);
+      const lower = cleaned.toLowerCase();
+      if (!cleaned || seen.has(lower)) continue;
+      seen.add(lower);
+      out.push(cleaned);
+      if (out.length >= max) break;
+    }
+    return out;
+  };
+
+  const toSafeInt = (val: unknown, fallback: number, min: number, max: number): number => {
+    const parsed = typeof val === 'number' ? val : Number.parseInt(String(val ?? ''), 10);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.min(max, Math.max(min, Math.trunc(parsed)));
+  };
+
+  return {
+    lane,
+    popular_cursor:
+      typeof obj.popular_cursor === 'string' && obj.popular_cursor.trim()
+        ? obj.popular_cursor.trim().slice(0, 500)
+        : null,
+    reels_page: toSafeInt(obj.reels_page, defaults.reels_page ?? 1, 1, 12),
+    hashtag_page: toSafeInt(obj.hashtag_page, defaults.hashtag_page ?? 1, 1, 12),
+    suggested_terms: sanitizeStrings(obj.suggested_terms, 32),
+    suggested_index: toSafeInt(obj.suggested_index, 0, 0, 64),
+    creator_queue: sanitizeStrings(obj.creator_queue, 40).map((h) =>
+      h.replace(/^@+/, '').toLowerCase()
+    ),
+    creator_index: toSafeInt(obj.creator_index, 0, 0, 64),
+    creator_cursor:
+      typeof obj.creator_cursor === 'string' && obj.creator_cursor.trim()
+        ? obj.creator_cursor.trim().slice(0, 500)
+        : null,
+    profiles_fetched: obj.profiles_fetched === true,
+  };
+}
+
+export function buildFallbackSuggestedTerms(
+  cleanQuery: string,
+  existingTerms: ReadonlyArray<string> = []
+): string[] {
+  const base = cleanQuery.trim().replace(/^[@#]+/, '');
+  const baseLower = base.toLowerCase();
+  const fallbacks = base
+    ? [`${base} cinematic`, `${base} tutorial`, `${base} setup`, `${base} tips`]
+    : [];
+
+  const seen = new Set<string>();
+  if (baseLower) seen.add(baseLower);
+
+  const out: string[] = [];
+  for (const term of [...existingTerms, ...fallbacks]) {
+    const cleaned = String(term || '').trim();
+    const lower = cleaned.toLowerCase();
+    if (!cleaned || cleaned.length < 2 || seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(cleaned);
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
+export function formatLaneDisplayLabel(lane?: UniversalSearchLane | string | null): string {
+  switch (lane) {
+    case 'popular':
+      return 'Popular';
+    case 'reels_search':
+      return 'Reels Search';
+    case 'hashtag':
+      return 'Hashtag';
+    case 'creator_snowball':
+      return 'Creator Snowball';
+    case 'suggested_terms':
+      return 'Suggested Terms';
+    default:
+      return 'Popular';
+  }
+}
+

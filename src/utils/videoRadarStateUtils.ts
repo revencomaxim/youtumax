@@ -1,6 +1,10 @@
 import type { GlobalReelItem, ReelsFeedSortOption, ReelsFeedTabOption } from '../types/reelsFeed.ts';
 import { buildFreshMixOrder, type ReelImpressionRecord } from './freshMixUtils.ts';
-import type { UniversalSearchScope } from './universalSearchUtils.ts';
+import {
+  formatLaneDisplayLabel,
+  type UniversalSearchLane,
+  type UniversalSearchScope,
+} from './universalSearchUtils.ts';
 
 export type VideoRadarMode = 'feed' | 'search';
 export type VideoRadarSearchSortParam = 'fresh_mix' | 'top_views' | 'highest_outlier' | 'newest';
@@ -269,13 +273,50 @@ export function formatSearchSourceBannerText(params: {
   query: string;
   newlyAddedCount: number;
   livePageShown: number;
+  liveCount?: number;
+  localCount?: number;
+  lane?: UniversalSearchLane | string | null;
 }): string {
+  const laneLabel = params.lane ? ` · Lane: ${formatLaneDisplayLabel(params.lane)}` : '';
   if (params.source === 'live_instagram') {
-    const newLabel =
-      params.newlyAddedCount === 1
-        ? '+1 new video pulled'
-        : `+${Math.max(0, params.newlyAddedCount)} new videos pulled`;
-    return `LIVE INSTAGRAM · ${newLabel} (Page ${Math.max(1, params.livePageShown)})`;
+    const liveN =
+      typeof params.liveCount === 'number'
+        ? Math.max(0, params.liveCount)
+        : Math.max(0, params.newlyAddedCount);
+    const localN = typeof params.localCount === 'number' ? Math.max(0, params.localCount) : 0;
+    const localSuffix = localN > 0 ? ` + ${localN} library cached` : '';
+    return `LIVE INSTAGRAM · ${liveN} new live${localSuffix}${laneLabel || ` (Page ${Math.max(1, params.livePageShown)})`}`;
   }
-  return `LOCAL LIBRARY · Showing ${params.shownCount} of ${params.totalMatching} cached for "${params.query}"`;
+  return `LOCAL LIBRARY · Showing ${params.shownCount} of ${params.totalMatching} cached for "${params.query}"${laneLabel}`;
 }
+
+/**
+ * Skeleton cards must ONLY render while the initial load is in-flight AND zero reels are loaded.
+ * Whenever `reelsCount > 0`, loaded video cards must remain visible.
+ */
+export function shouldRenderVideoRadarSkeletons(
+  isLoadingInitial: boolean,
+  reelsCount: number
+): boolean {
+  return Boolean(isLoadingInitial) && reelsCount === 0;
+}
+
+/**
+ * Allows endless IntersectionObserver live pagination in Search mode whenever `hasMore` is true
+ * and auto-trigger isn't paused due to consecutive empty filtered batches.
+ */
+export function canAutoTriggerSearchLoadMore(params: {
+  activeMode: VideoRadarMode;
+  hasMoreLocal: boolean;
+  canFetchMoreLive: boolean;
+  hasMoreSearch?: boolean;
+  pausedAfterEmpty?: boolean;
+}): boolean {
+  if (params.activeMode === 'search') {
+    if (params.pausedAfterEmpty) return false;
+    return params.hasMoreSearch ?? (params.hasMoreLocal || params.canFetchMoreLive);
+  }
+  return Boolean(params.hasMoreLocal || params.canFetchMoreLive);
+}
+
+

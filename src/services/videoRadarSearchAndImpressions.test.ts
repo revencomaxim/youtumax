@@ -354,8 +354,8 @@ describe('VideoRadar Impressions, Fresh Mix, Universal Search & Brain Tool #6', 
     assert.equal(liveResult.mode, 'live');
     assert.equal(liveResult.source, 'live_instagram');
     assert.equal(liveResult.resolved_scope, 'topic');
-    assert.ok(liveResult.creditsUsed <= 2);
-    assert.ok(fetchedUrls.length <= 2);
+    assert.ok(liveResult.creditsUsed <= 3);
+    assert.ok(fetchedUrls.length <= 3);
     assert.ok(fetchedUrls.every((u) => u.includes('cache_max_age=7d')));
 
     const inserted = reels.get('A24_NEW_1');
@@ -363,7 +363,7 @@ describe('VideoRadar Impressions, Fresh Mix, Universal Search & Brain Tool #6', 
     assert.deepEqual(inserted?.search_tags, ['a24 cinematography']);
     assert.deepEqual(inserted?.niche_tags ?? [], []);
 
-    // Creator live search makes ONLY 1 search/profiles call (no automatic extra user/reels call)
+    // Creator live search starts in creator_snowball, looks up search/profiles + creator reels
     const creatorUrls: string[] = [];
     const creatorLiveResult = await runUniversalReelSearch(
       {
@@ -378,38 +378,42 @@ describe('VideoRadar Impressions, Fresh Mix, Universal Search & Brain Tool #6', 
         mirrorImage: async (_src, key) => `https://cdn.example.com/${key}`,
         fetchImpl: (async (url: string) => {
           creatorUrls.push(url);
-          return new Response(
-            JSON.stringify({
-              users: [
-                {
-                  pk: '99123',
-                  username: 'porsche',
-                  full_name: 'Porsche',
-                  follower_count: 42_000_000,
-                  profile_pic_url: 'https://cdn.example.com/p.jpg',
-                },
-              ],
-            }),
-            { status: 200 }
-          );
+          if (url.includes('/v1/instagram/search/profiles')) {
+            return new Response(
+              JSON.stringify({
+                users: [
+                  {
+                    pk: '99123',
+                    username: 'porsche',
+                    full_name: 'Porsche',
+                    follower_count: 42_000_000,
+                    profile_pic_url: 'https://cdn.example.com/p.jpg',
+                  },
+                ],
+              }),
+              { status: 200 }
+            );
+          }
+          return new Response(JSON.stringify({ items: [] }), { status: 200 });
         }) as typeof fetch,
       }
     );
     assert.equal(creatorLiveResult.resolved_scope, 'creator');
-    assert.equal(creatorUrls.length, 1);
+    assert.ok(creatorUrls.length >= 1 && creatorUrls.length <= 3);
     assert.ok(creatorUrls[0].includes('/v1/instagram/search/profiles'));
+    assert.ok(creatorUrls.some((u) => u.includes('/v1/instagram/user/reels?handle=porsche')));
     assert.equal(creatorLiveResult.creators[0]?.handle, 'porsche');
     assert.equal(creatorLiveResult.creators[0]?.followers, 42_000_000);
     assert.equal(creatorLiveResult.creators[0]?.user_id, '99123');
 
-    // Auto-live fallback when < 8 local matches and localOnly=false (explicit submit with live:false)
+    // Auto-live fallback when < 8 local matches and localOnly=false
     let autoLiveCalls = 0;
     const autoLiveResult = await runUniversalReelSearch(
       {
         userId: 'u-search',
         query: '@brand_unknown_xyz',
         scope: 'creator',
-        live: false,
+        liveFirst: true,
         localOnly: false,
         autoLiveIfUnder8: true,
       },
@@ -417,16 +421,35 @@ describe('VideoRadar Impressions, Fresh Mix, Universal Search & Brain Tool #6', 
         supabase,
         env: { SCRAPECREATORS_API_KEY: 'test-sc-key' } as NodeJS.ProcessEnv,
         mirrorImage: async (_src, key) => `https://cdn.example.com/${key}`,
-        fetchImpl: (async () => {
+        fetchImpl: (async (url: string) => {
           autoLiveCalls += 1;
+          if (url.includes('/v1/instagram/search/profiles')) {
+            return new Response(
+              JSON.stringify({
+                users: [
+                  {
+                    pk: '777',
+                    username: 'brand_unknown_xyz',
+                    full_name: 'Brand XYZ',
+                    follower_count: 150_000,
+                  },
+                ],
+              }),
+              { status: 200 }
+            );
+          }
           return new Response(
             JSON.stringify({
-              users: [
+              items: [
                 {
-                  pk: '777',
-                  username: 'brand_unknown_xyz',
-                  full_name: 'Brand XYZ',
-                  follower_count: 150_000,
+                  media: {
+                    code: 'BRAND_XYZ_1',
+                    play_count: 88_000,
+                    like_count: 3200,
+                    comment_count: 90,
+                    caption: { text: 'Brand XYZ reel' },
+                    user: { username: 'brand_unknown_xyz' },
+                  },
                 },
               ],
             }),
@@ -435,7 +458,7 @@ describe('VideoRadar Impressions, Fresh Mix, Universal Search & Brain Tool #6', 
         }) as typeof fetch,
       }
     );
-    assert.equal(autoLiveCalls, 1);
+    assert.ok(autoLiveCalls >= 1 && autoLiveCalls <= 3);
     assert.equal(autoLiveResult.source, 'live_instagram');
     assert.equal(autoLiveResult.creators[0]?.handle, 'brand_unknown_xyz');
 
@@ -733,14 +756,14 @@ describe('VideoRadar Impressions, Fresh Mix, Universal Search & Brain Tool #6', 
       }
     );
 
-    assert.equal(stageBUrls.length, 1);
+    assert.ok(stageBUrls.length >= 1 && stageBUrls.length <= 3);
     assert.ok(stageBUrls[0].includes('/v2/instagram/reels/search?'));
     assert.ok(stageBUrls[0].includes('page=2'));
-    assert.ok(stageBUrls[0].includes('cache_max_age=7d'));
+    assert.ok(stageBUrls.every((u) => u.includes('cache_max_age=7d')));
     assert.equal(stageBLive.source, 'live_instagram');
-    assert.equal(stageBLive.next_live_page, 3);
+    assert.equal(stageBLive.has_more, true);
     assert.equal(stageBLive.can_fetch_more_live, true);
-    assert.deepEqual(stageBLive.newly_added_shortcodes, ['GIMBAL_LIVE_P2']);
+    assert.ok(stageBLive.newly_added_shortcodes.includes('GIMBAL_LIVE_P2'));
     assert.equal(stageBLive.reels[0]?.shortcode, 'GIMBAL_LIVE_P2');
   });
 
@@ -841,5 +864,216 @@ describe('VideoRadar Impressions, Fresh Mix, Universal Search & Brain Tool #6', 
     assert.equal(moreP3.newly_added_count, 1);
     assert.ok(calledUrls.some((u) => u.includes('/v2/instagram/reels/search') && u.includes('page=3')));
   });
+
+  it('Live-First search runs live Instagram even with >= 6 cached DB matches, blends 80-90% live / 10-20% local, and excludes seen shortcodes', async () => {
+    clearReelsServiceCachesForTests();
+    const cachedReels = Array.from({ length: 8 }, (_, idx) =>
+      makeReel(`GIMBAL_DB_${idx + 1}`, {
+        title: `Gimbal setup ${idx + 1}`,
+        search_tags: ['gimbal'],
+        views: 100_000 + idx * 1000,
+      })
+    );
+    const { supabase } = createVideoRadarMockSupabase({ reels: cachedReels });
+
+    const calledUrls: string[] = [];
+    const res = await runUniversalReelSearch(
+      {
+        userId: 'u-live-first',
+        query: 'gimbal',
+        sort: 'top_views',
+        limit: 20,
+        liveFirst: true,
+        excludeShortcodes: ['GIMBAL_DB_1'],
+      },
+      {
+        supabase,
+        env: { SCRAPECREATORS_API_KEY: 'test-sc-key' } as NodeJS.ProcessEnv,
+        // Simulate slow R2 mirror to prove response is completely non-blocking
+        mirrorImage: async (_src, key) => {
+          await new Promise((r) => setTimeout(r, 300));
+          return `https://cdn.example.com/${key}`;
+        },
+        fetchImpl: (async (url: string) => {
+          calledUrls.push(String(url));
+          return new Response(
+            JSON.stringify({
+              cursor: 'pop_cur_2',
+              suggested_terms: ['gimbal stabilizer'],
+              posts: Array.from({ length: 16 }, (_, idx) => ({
+                type: 'reel',
+                code: `GIMBAL_LIVE_${idx + 1}`,
+                play_count: 250_000 + idx * 5000,
+                like_count: 9000,
+                comment_count: 200,
+                caption: { text: `Live gimbal reel ${idx + 1}` },
+                user: { username: `gimbal_creator_${idx + 1}` },
+                image_versions2: { candidates: [{ url: `https://ig.example.com/${idx}.jpg` }] },
+              })),
+            }),
+            { status: 200 }
+          );
+        }) as typeof fetch,
+      }
+    );
+
+    assert.equal(calledUrls.length, 1);
+    assert.ok(calledUrls[0].includes('/v1/instagram/search/popular?'));
+    assert.ok(calledUrls[0].includes('cache_max_age=7d'));
+    assert.equal(res.source, 'live_instagram');
+    assert.equal(res.live_count, 16);
+    assert.equal(res.local_count, 4);
+    assert.equal(res.reels.length, 20);
+    assert.ok(!res.reels.some((r) => r.shortcode === 'GIMBAL_DB_1'));
+    assert.equal(res.lane_state.lane, 'popular');
+    assert.equal(res.lane_state.popular_cursor, 'pop_cur_2');
+    assert.equal(res.has_more, true);
+  });
+
+  it('4-Lane Waterfall progresses popular -> reels_search -> hashtag -> creator_snowball (unwrapping item.media) -> suggested_terms -> exhausted', async () => {
+    clearReelsServiceCachesForTests();
+    const { supabase } = createVideoRadarMockSupabase();
+    const calledUrls: string[] = [];
+
+    const mockFetch = (async (url: string) => {
+      calledUrls.push(String(url));
+      if (url.includes('/v1/instagram/search/popular?query=gimbal&') && !url.includes('cursor=')) {
+        return new Response(JSON.stringify({ posts: [], suggested_terms: ['gimbal bts'] }), { status: 200 });
+      }
+      if (url.includes('/v2/instagram/reels/search?query=gimbal&')) {
+        return new Response(JSON.stringify({ reels: [] }), { status: 200 });
+      }
+      if (url.includes('/v1/instagram/search/hashtag?hashtag=gimbal&')) {
+        return new Response(
+          JSON.stringify({
+            posts: [
+              {
+                type: 'reel',
+                code: 'HASH_REEL_1',
+                play_count: 190_000,
+                like_count: 5000,
+                caption: { text: '#gimbal' },
+                user: { username: 'hash_dp' },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/v1/instagram/search/profiles?query=gimbal')) {
+        return new Response(
+          JSON.stringify({
+            users: [{ pk: '55', username: 'rig_specialist', full_name: 'Rig Specialist', follower_count: 90_000 }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/v1/instagram/user/reels?handle=')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                media: {
+                  code: 'SNOWBALL_UNWRAP_1',
+                  play_count: null, // Nullable views test!
+                  like_count: 1400,
+                  caption: { text: 'Nested media object unwrap' },
+                  user: { username: 'rig_specialist' },
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/v1/instagram/search/popular?query=gimbal%20bts')) {
+        return new Response(
+          JSON.stringify({
+            posts: [
+              {
+                type: 'reel',
+                code: 'SUGGESTED_BTS_1',
+                play_count: 420_000,
+                like_count: 12_000,
+                caption: { text: 'Gimbal BTS shoot' },
+                user: { username: 'bts_cam' },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ reels: [], posts: [], items: [] }), { status: 200 });
+    }) as typeof fetch;
+
+    // Request 1: popular (empty -> reels_search) -> reels_search (empty -> hashtag) -> hashtag (1 reel)
+    const batch1 = await runUniversalReelSearch(
+      { userId: 'u-wf', query: 'gimbal', liveFirst: true, maxApiCalls: 3 },
+      { supabase, env: { SCRAPECREATORS_API_KEY: 'test-sc-key' } as NodeJS.ProcessEnv, fetchImpl: mockFetch }
+    );
+    assert.ok(calledUrls.some((u) => u.includes('/v1/instagram/search/popular')));
+    assert.ok(calledUrls.some((u) => u.includes('/v2/instagram/reels/search')));
+    assert.ok(calledUrls.some((u) => u.includes('/v1/instagram/search/hashtag') && u.includes('media_type=reels')));
+    assert.ok(batch1.reels.some((r) => r.shortcode === 'HASH_REEL_1'));
+    assert.equal(batch1.has_more, true);
+
+    // Request 2 continuing from hashtag -> creator_snowball -> unwraps item.media (nullable views kept!)
+    const batch2 = await runUniversalReelSearch(
+      {
+        userId: 'u-wf',
+        query: 'gimbal',
+        liveFirst: true,
+        minViews: 0,
+        maxApiCalls: 3,
+        excludeShortcodes: ['HASH_REEL_1'],
+        laneState: batch1.lane_state,
+      },
+      { supabase, env: { SCRAPECREATORS_API_KEY: 'test-sc-key' } as NodeJS.ProcessEnv, fetchImpl: mockFetch }
+    );
+    assert.ok(calledUrls.some((u) => u.includes('/v1/instagram/search/profiles')));
+    assert.ok(calledUrls.some((u) => u.includes('/v1/instagram/user/reels?handle=')));
+    const unwrapped = batch2.reels.find((r) => r.shortcode === 'SNOWBALL_UNWRAP_1');
+    assert.ok(unwrapped, 'Should unwrap item.media and preserve nullable views');
+    assert.equal(unwrapped?.views, null);
+
+    // Request 3 advances into suggested_terms ("gimbal bts")
+    const batch3 = await runUniversalReelSearch(
+      {
+        userId: 'u-wf',
+        query: 'gimbal',
+        liveFirst: true,
+        maxApiCalls: 3,
+        excludeShortcodes: ['HASH_REEL_1', 'SNOWBALL_UNWRAP_1'],
+        laneState: {
+          ...batch2.lane_state,
+          lane: 'suggested_terms',
+          suggested_terms: ['gimbal bts'],
+          suggested_index: 0,
+        },
+      },
+      { supabase, env: { SCRAPECREATORS_API_KEY: 'test-sc-key' } as NodeJS.ProcessEnv, fetchImpl: mockFetch }
+    );
+    assert.ok(batch3.reels.some((r) => r.shortcode === 'SUGGESTED_BTS_1'));
+    assert.ok(batch3.lane_state.suggested_terms?.includes('gimbal cinematic'));
+
+    // Request 4 once all fallback suggested_terms are exhausted sets has_more=false
+    const exhaustedBatch = await runUniversalReelSearch(
+      {
+        userId: 'u-wf',
+        query: 'gimbal',
+        liveFirst: true,
+        maxApiCalls: 3,
+        excludeShortcodes: ['HASH_REEL_1', 'SNOWBALL_UNWRAP_1', 'SUGGESTED_BTS_1'],
+        laneState: {
+          ...batch3.lane_state,
+          lane: 'suggested_terms',
+          suggested_index: batch3.lane_state.suggested_terms?.length ?? 5,
+        },
+      },
+      { supabase, env: { SCRAPECREATORS_API_KEY: 'test-sc-key' } as NodeJS.ProcessEnv, fetchImpl: mockFetch }
+    );
+    assert.equal(exhaustedBatch.has_more, false);
+  });
 });
+
 

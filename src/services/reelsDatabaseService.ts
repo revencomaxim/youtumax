@@ -38,11 +38,16 @@ import {
   type ReelInteractionType,
 } from '../utils/freshMixUtils.ts';
 import {
+  buildFallbackSuggestedTerms,
   clampScrapeCreatorsPageOrCursor,
+  createInitialUniversalLaneState,
   detectUniversalSearchIntent,
   mergeSearchTags,
+  normalizeHashtagTerm,
+  normalizeUniversalLaneState,
   type DetectedSearchIntent,
   type UniversalSearchCreatorMatch,
+  type UniversalSearchLaneState,
   type UniversalSearchScope,
 } from '../utils/universalSearchUtils.ts';
 import {
@@ -56,7 +61,13 @@ import {
 } from '../utils/videoRadarStateUtils.ts';
 
 export { normalizeNicheKey, unionDedupeTags, normalizeReelAiBreakdown, type ReelAiBreakdown };
-export type { ReelInteractionType, UniversalSearchScope, DetectedSearchIntent, UniversalSearchCreatorMatch };
+export type {
+  ReelInteractionType,
+  UniversalSearchScope,
+  DetectedSearchIntent,
+  UniversalSearchCreatorMatch,
+  UniversalSearchLaneState,
+};
 
 export const DEFAULT_SUPABASE_URL = 'https://xlirqpvowubvczggdmdn.supabase.co';
 export const SCRAPECREATORS_BASE_URL = 'https://api.scrapecreators.com';
@@ -1805,7 +1816,11 @@ async function fetchScrapeCreatorsJson(
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25_000);
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    const signal =
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(12_000)
+        : controller.signal;
     try {
       const resp = await fetchFn(`${SCRAPECREATORS_BASE_URL}${normalizedPath}`, {
         method: 'GET',
@@ -1813,7 +1828,7 @@ async function fetchScrapeCreatorsJson(
           Accept: 'application/json',
           'x-api-key': apiKey,
         },
-        signal: controller.signal,
+        signal,
       });
       const text = await resp.text();
       let json: unknown = null;
@@ -1931,8 +1946,14 @@ export function extractScrapeCreatorsNextMaxId(payload: unknown): string | null 
   const candidate = pickFirstString(
     root.next_max_id,
     data.next_max_id,
+    root.next_cursor,
+    data.next_cursor,
+    root.cursor,
+    data.cursor,
     pagingInfo?.max_id,
     pagingInfo?.next_max_id,
+    pagingInfo?.next_cursor,
+    pagingInfo?.cursor,
     root.max_id,
     data.max_id,
     root.end_cursor,
@@ -7426,6 +7447,7 @@ export interface UniversalReelSearchParams {
   seed?: string;
   live?: boolean;
   forceLive?: boolean;
+  liveFirst?: boolean;
   localOnly?: boolean;
   autoLiveIfUnder8?: boolean;
   onlyCallLiveIfLocalCountUnder?: number;
@@ -7435,6 +7457,8 @@ export interface UniversalReelSearchParams {
   livePage?: number;
   offset?: number;
   limit?: number;
+  excludeShortcodes?: string[];
+  laneState?: UniversalSearchLaneState | null;
 }
 
 export interface UniversalReelSearchResult {
@@ -7447,13 +7471,17 @@ export interface UniversalReelSearchResult {
   normalizedQuery: string;
   reels: GlobalReelRow[];
   creators: UniversalSearchCreatorMatch[];
+  live_count: number;
+  local_count: number;
   cached_count: number;
   cachedCount: number;
   total_matching: number;
   offset: number;
+  has_more: boolean;
   has_more_local: boolean;
   can_fetch_more_live: boolean;
   next_live_page: number;
+  lane_state: UniversalSearchLaneState;
   newly_added_shortcodes: string[];
   liveFetched: boolean;
   creditsUsed: number;
@@ -7461,13 +7489,14 @@ export interface UniversalReelSearchResult {
 }
 
 /**
- * Credit-Safe Universal Search across ANY topic, brand, @creator, #hashtag, or audio link:
- * - Step 1: Instant 0-credit local search across Supabase `global_reels` + `global_creators`,
- *   supporting strict sort (`fresh_mix`, `top_views`, `highest_outlier`, `newest`), `minViews`, and `offset` pagination.
- * - Step 2: Credit-capped live routing (`cache_max_age=7d`, `<= maxApiCalls` defaults to 2)
- *   only when `forceLive`/`live` is true (or `autoLiveIfUnder8` on `offset === 0`), supporting `livePage` `1..11` pagination.
- * - Zero Brand DNA contamination: merges normalized search tag into `search_tags` ONLY and NEVER touches
- *   primary `niche_key` or `user_radar_profiles`.
+ * Live-First 4-Lane Waterfall Universal Search (`80–90% Live Instagram / 10–20% Local DB`):
+ * - Every initial search and infinite-scroll batch actively pulls fresh Instagram Reels across up to
+ *   3 ScrapeCreators calls (`cache_max_age=7d`) until >= 14 NEW unseen qualifying Reels are collected:
+ *   Lane 1 ("popular") -> Lane 2 ("reels_search") -> Lane 3 ("hashtag") ->
+ *   Lane 4 ("creator_snowball") -> Lane 5 ("suggested_terms").
+ * - Strictly deduplicates against `excludeShortcodes`, keeps nullable `views` (never fakes 0s),
+ *   bulk-upserts live rows into `global_reels` with `search_tags` ONLY (zero Brand DNA contamination),
+ *   and fires R2 thumbnail mirroring + `extractAndUpsertAudioToSupabase` non-blockingly.
  */
 export async function runUniversalReelSearch(
   params: UniversalReelSearchParams,
@@ -7484,7 +7513,7 @@ export async function runUniversalReelSearch(
   const limit =
     typeof params.limit === 'number' && Number.isFinite(params.limit)
       ? Math.max(1, Math.min(48, Math.round(params.limit)))
-      : 24;
+      : 20;
   const offset =
     typeof params.offset === 'number' && Number.isFinite(params.offset)
       ? Math.max(0, Math.round(params.offset))
@@ -7495,11 +7524,22 @@ export async function runUniversalReelSearch(
       : 0;
   const maxApiCalls =
     typeof params.maxApiCalls === 'number' && Number.isFinite(params.maxApiCalls)
-      ? Math.max(1, Math.min(2, Math.round(params.maxApiCalls)))
-      : 2;
+      ? Math.max(1, Math.min(3, Math.round(params.maxApiCalls)))
+      : 3;
   const normalizedSort = normalizeRadarSortOption(params.sort);
   const seed = String(params.seed || 'default-session').trim() || 'default-session';
   const livePage = clampScrapeCreatorsPageOrCursor(params.livePage ?? params.cursor, 1);
+  const excludedSet = new Set<string>(
+    Array.isArray(params.excludeShortcodes)
+      ? params.excludeShortcodes.map((c) => String(c || '').trim()).filter(Boolean)
+      : []
+  );
+
+  const laneState = normalizeUniversalLaneState(
+    params.laneState,
+    parsedIntent.intent,
+    params.livePage
+  );
 
   if (!parsedIntent.normalizedQuery) {
     return {
@@ -7512,19 +7552,26 @@ export async function runUniversalReelSearch(
       normalizedQuery: '',
       reels: [],
       creators: [],
+      live_count: 0,
+      local_count: 0,
       cached_count: 0,
       cachedCount: 0,
       total_matching: 0,
       offset,
+      has_more: false,
       has_more_local: false,
       can_fetch_more_live: false,
       next_live_page: 1,
+      lane_state: laneState,
       newly_added_shortcodes: [],
       liveFetched: false,
       creditsUsed: 0,
       telemetry: getScrapeCreatorsTelemetrySnapshot(),
     };
   }
+
+  const cleanQuery = parsedIntent.normalizedQuery;
+  const tagKey = (parsedIntent.hashtag || cleanQuery).toLowerCase().trim();
 
   const [userTrackedHandles, userVaultMap, impressionsMap] = userId
     ? await Promise.all([
@@ -7535,10 +7582,9 @@ export async function runUniversalReelSearch(
     : [[], new Map<string, string>(), new Map<string, ReelImpressionRecord>()];
   const trackedSet = new Set(userTrackedHandles);
 
-  // Step 1: 0-Credit Local Supabase Search
-  const term = parsedIntent.normalizedQuery.toLowerCase();
+  const term = cleanQuery.toLowerCase();
   const safePostgrestTerm = sanitizePostgrestKeyword(
-    parsedIntent.handle || parsedIntent.hashtag || parsedIntent.normalizedQuery
+    parsedIntent.handle || parsedIntent.hashtag || cleanQuery
   );
   const tokens = term.split(/\s+/).filter((t) => t.length >= 2).slice(0, 5);
 
@@ -7549,11 +7595,11 @@ export async function runUniversalReelSearch(
         ? 'outlier_score'
         : 'views';
 
-  const { data: localReelsRaw } = await supabase
-    .from('global_reels')
-    .select('*')
-    .not('views', 'is', null)
-    .gt('views', 0)
+  let localQuery = supabase.from('global_reels').select('*');
+  if (minViews > 0) {
+    localQuery = localQuery.not('views', 'is', null).gte('views', minViews);
+  }
+  const { data: localReelsRaw } = await localQuery
     .order(dbSortCol, { ascending: false, nullsFirst: false })
     .limit(600);
 
@@ -7569,7 +7615,8 @@ export async function runUniversalReelSearch(
   const localMatches = ((localReelsRaw || []) as GlobalReelRow[])
     .filter((r) => {
       if (r.media_unavailable === true || unavailableMediaShortcodes.has(r.shortcode)) return false;
-      if (typeof r.views !== 'number' || r.views <= 0 || r.views < minViews) return false;
+      if (r.views !== null && r.views <= 0) return false;
+      if (minViews > 0 && (r.views === null || r.views < minViews)) return false;
       if (impressionsMap.get(r.shortcode)?.interaction === 'skipped') return false;
 
       if (parsedIntent.intent === 'creator' && parsedIntent.handle) {
@@ -7592,7 +7639,7 @@ export async function runUniversalReelSearch(
         ...trendKeywords,
       ].join(' ')}`.toLowerCase();
 
-      if (haystack.includes(term)) return true;
+      if (haystack.includes(term) || haystack.includes(tagKey)) return true;
       if (parsedIntent.hashtag && haystack.includes(parsedIntent.hashtag)) return true;
       if (parsedIntent.audioId && haystack.includes(parsedIntent.audioId)) return true;
       return tokens.length > 0 && tokens.every((tok) => haystack.includes(tok));
@@ -7627,28 +7674,28 @@ export async function runUniversalReelSearch(
   }
 
   const cachedCount = localMatches.length;
-  const hasEnoughLocalCreatorMatches =
-    parsedIntent.intent === 'creator' &&
-    localCreatorMatches.length > 0 &&
-    params.onlyCallLiveIfLocalCountUnder === undefined;
-
-  const explicitForceLive = params.forceLive === true || params.live === true;
   const hasScrapeKey = Boolean(getScrapeCreatorsApiKey(env));
+  const explicitLocalOnly =
+    params.localOnly === true || params.live === false || params.forceLive === false;
+
+  // Preserve Brain tool / explicit local count gate when `onlyCallLiveIfLocalCountUnder` is provided
+  const blockedByBrainLocalGate =
+    typeof params.onlyCallLiveIfLocalCountUnder === 'number' &&
+    localMatches.length >= params.onlyCallLiveIfLocalCountUnder;
+
   const shouldCallLive =
-    !params.localOnly &&
     hasScrapeKey &&
-    (explicitForceLive
-      ? typeof params.onlyCallLiveIfLocalCountUnder === 'number'
-        ? !hasEnoughLocalCreatorMatches && localMatches.length < params.onlyCallLiveIfLocalCountUnder
-        : true
-      : Boolean(params.autoLiveIfUnder8) &&
-        offset === 0 &&
-        !hasEnoughLocalCreatorMatches &&
-        localMatches.length < 6);
+    !blockedByBrainLocalGate &&
+    (params.liveFirst === true ||
+      params.forceLive === true ||
+      params.live === true ||
+      params.laneState !== undefined ||
+      (!explicitLocalOnly && Boolean(params.autoLiveIfUnder8)));
 
   if (!shouldCallLive) {
+    const unseenLocal = localMatches.filter((r) => !excludedSet.has(r.shortcode));
     const sortedLocal = sortSearchReels({
-      reels: localMatches,
+      reels: unseenLocal,
       sort: normalizedSort,
       seed,
       impressionsByShortcode: impressionsMap,
@@ -7657,12 +7704,7 @@ export async function runUniversalReelSearch(
     const pagedLocal = sortedLocal.slice(offset, offset + limit);
     const totalMatching = sortedLocal.length;
     const hasMoreLocal = offset + pagedLocal.length < totalMatching;
-    const canFetchMoreLive =
-      !params.localOnly &&
-      hasScrapeKey &&
-      (parsedIntent.intent === 'topic' || parsedIntent.intent === 'hashtag'
-        ? livePage <= 11
-        : livePage === 1 && !hasEnoughLocalCreatorMatches);
+    const canFetchMoreLive = !params.localOnly && hasScrapeKey;
 
     return {
       mode: 'local',
@@ -7671,16 +7713,20 @@ export async function runUniversalReelSearch(
       intent: parsedIntent.intent,
       scopeUsed: parsedIntent.scopeUsed,
       query: parsedIntent.rawQuery,
-      normalizedQuery: parsedIntent.normalizedQuery,
+      normalizedQuery: cleanQuery,
       reels: pagedLocal,
       creators: localCreatorMatches,
+      live_count: 0,
+      local_count: pagedLocal.length,
       cached_count: cachedCount,
       cachedCount,
       total_matching: totalMatching,
       offset,
+      has_more: hasMoreLocal || canFetchMoreLive,
       has_more_local: hasMoreLocal,
       can_fetch_more_live: canFetchMoreLive,
       next_live_page: livePage,
+      lane_state: laneState,
       newly_added_shortcodes: [],
       liveFetched: false,
       creditsUsed: 0,
@@ -7688,51 +7734,80 @@ export async function runUniversalReelSearch(
     };
   }
 
-  // Step 2: Credit-Capped Live Intent Routing (`cache_max_age=7d`, `<= maxApiCalls`)
+  // Step 2: Live-First 4-Lane Waterfall (`cache_max_age=7d`, up to `maxApiCalls` = 3 calls per request)
+  const TARGET_NEW_LIVE_REELS = 14;
   let creditsUsed = 0;
   const discoveredParsedReels = new Map<string, ParsedScrapeCreatorsReel>();
   const liveCreatorsMap = new Map<string, UniversalSearchCreatorMatch>(
     localCreatorMatches.map((c) => [c.handle.toLowerCase(), c])
   );
+  const rawAudioHarvestItems: Record<string, unknown>[] = [];
+
+  const mergeSuggestedTerms = (terms: readonly string[]) => {
+    const existing = Array.isArray(laneState.suggested_terms) ? laneState.suggested_terms : [];
+    const seen = new Set(existing.map((t) => t.toLowerCase()));
+    seen.add(cleanQuery.toLowerCase());
+    const next = [...existing];
+    for (const raw of terms) {
+      const cleaned = String(raw || '').trim().replace(/^#+/, '').slice(0, 100);
+      const lower = cleaned.toLowerCase();
+      if (!cleaned || cleaned.length < 2 || seen.has(lower)) continue;
+      seen.add(lower);
+      next.push(cleaned);
+      if (next.length >= 24) break;
+    }
+    laneState.suggested_terms = next;
+  };
+
+  const enqueueCreators = (handles: ReadonlyArray<string | undefined | null>) => {
+    const existing = Array.isArray(laneState.creator_queue) ? laneState.creator_queue : [];
+    const seen = new Set(existing.map((h) => h.toLowerCase()));
+    const next = [...existing];
+    for (const raw of handles) {
+      const normalized = normalizeInstagramHandle(raw || '');
+      if (!normalized || normalized === 'unknown' || seen.has(normalized)) continue;
+      seen.add(normalized);
+      next.push(normalized);
+      if (next.length >= 40) break;
+    }
+    laneState.creator_queue = next;
+  };
 
   const addParsedReels = (items: ParsedScrapeCreatorsReel[]) => {
     for (const item of items) {
       if (!item || !item.shortcode) continue;
-      if (item.views === null || item.views <= 0 || item.views < minViews) continue;
+      if (item.creatorHandle && item.creatorHandle !== 'unknown') {
+        enqueueCreators([item.creatorHandle]);
+      }
+      if (excludedSet.has(item.shortcode)) continue;
       if (impressionsMap.get(item.shortcode)?.interaction === 'skipped') continue;
+      if (item.views !== null && item.views <= 0) continue;
+      if (minViews > 0 && item.views !== null && item.views < minViews) continue;
       if (!discoveredParsedReels.has(item.shortcode)) {
         discoveredParsedReels.set(item.shortcode, item);
       }
     }
   };
 
-  const rawAudioHarvestItems: Record<string, unknown>[] = [];
-  if (parsedIntent.intent === 'creator') {
-    const profileQuery = parsedIntent.handle || safePostgrestTerm || parsedIntent.normalizedQuery;
-    if (creditsUsed < maxApiCalls) {
-      creditsUsed += 1;
+  const fetchProfilesAndPopulateQueue = async () => {
+    const profileQuery = parsedIntent.handle || safePostgrestTerm || cleanQuery;
+    if (!profileQuery || creditsUsed >= maxApiCalls) return;
+    laneState.profiles_fetched = true;
+    creditsUsed += 1;
+    try {
       const profilePayload = await fetchScrapeCreatorsJson(
         `/v1/instagram/search/profiles?query=${encodeURIComponent(profileQuery)}&cache_max_age=7d`,
         deps
       );
-      const parsedProfiles = parseScrapeCreatorsProfileSearchDetails(profilePayload, 6);
-      const avatarMirrored = await mirrorImagesInBatches(
-        parsedProfiles.map((p) => ({
-          id: p.handle,
-          sourceUrl: p.avatarUrl || '',
-          key: `avatars/${p.handle}.jpg`,
-          existingUrl: liveCreatorsMap.get(p.handle)?.avatar_url ?? null,
-        })),
-        { ...deps?.r2Options, batchSize: 6, mirrorFn: mirrorImg }
-      );
+      const parsedProfiles = parseScrapeCreatorsProfileSearchDetails(profilePayload, 8);
+      enqueueCreators(parsedProfiles.map((p) => p.handle));
 
       for (const p of parsedProfiles) {
-        const avatarR2 = avatarMirrored.get(p.handle) || liveCreatorsMap.get(p.handle)?.avatar_url || null;
         liveCreatorsMap.set(p.handle.toLowerCase(), {
           handle: p.handle,
           full_name: p.fullName || p.handle,
           ...(p.userId ? { user_id: p.userId } : {}),
-          avatar_url: avatarR2,
+          avatar_url: p.avatarUrl || liveCreatorsMap.get(p.handle.toLowerCase())?.avatar_url || null,
           followers_count: p.followersCount,
           followers: p.followersCount,
           is_verified: p.isVerified,
@@ -7747,100 +7822,310 @@ export async function runUniversalReelSearch(
             handle: p.handle,
             display_name: p.fullName || p.handle,
             full_name: p.fullName || p.handle,
-            avatar_r2_url: avatarMirrored.get(p.handle) || null,
             followers_count: p.followersCount,
           })),
           { nowIso }
-        );
-      }
-    }
-  } else if (parsedIntent.intent === 'hashtag') {
-    const cleanTag = parsedIntent.hashtag || parsedIntent.normalizedQuery.replace(/^#+/, '');
-    if (cleanTag && creditsUsed < maxApiCalls) {
-      creditsUsed += 1;
-      const cursorParam = livePage > 1 ? `&cursor=${livePage}` : '';
-      const payload = await fetchScrapeCreatorsJson(
-        `/v1/instagram/search/hashtag?hashtag=${encodeURIComponent(cleanTag)}&media_type=reels&cache_max_age=7d${cursorParam}`,
-        deps
-      );
-      rawAudioHarvestItems.push(...extractRawItemsFromScrapeCreatorsPayload(payload));
-      const pop = parseScrapeCreatorsPopularSearchPayload(payload);
-      const fallback = parseScrapeCreatorsUserReelsPayload(payload, '', { strictVideoOnly: true });
-      addParsedReels([...pop.reels, ...fallback]);
-    }
-  } else if (parsedIntent.intent === 'audio') {
-    const audioId = parsedIntent.audioId || parsedIntent.normalizedQuery;
-    if (audioId && creditsUsed < maxApiCalls) {
-      creditsUsed += 1;
-      const payload = await fetchScrapeCreatorsJson(
-        `/v1/instagram/audio/reels?audio_id=${encodeURIComponent(audioId)}&cache_max_age=7d`,
-        deps
-      );
-      rawAudioHarvestItems.push(...extractRawItemsFromScrapeCreatorsPayload(payload));
-      const parsed = parseScrapeCreatorsUserReelsPayload(payload, '', { strictVideoOnly: true });
-      addParsedReels(parsed);
-    }
-  } else {
-    // Topic / Niche / Brand / Idea
-    if (livePage === 1 && creditsUsed < maxApiCalls) {
-      creditsUsed += 1;
-      const popularPayload = await fetchScrapeCreatorsJson(
-        `/v1/instagram/search/popular?query=${encodeURIComponent(parsedIntent.normalizedQuery)}&cache_max_age=7d`,
-        deps
-      );
-      rawAudioHarvestItems.push(...extractRawItemsFromScrapeCreatorsPayload(popularPayload));
-      const pop = parseScrapeCreatorsPopularSearchPayload(popularPayload);
-      addParsedReels(pop.reels);
+        ).catch(() => undefined);
 
-      if (discoveredParsedReels.size < 6 && creditsUsed < maxApiCalls) {
-        creditsUsed += 1;
+        void mirrorImagesInBatches(
+          parsedProfiles.map((p) => ({
+            id: p.handle,
+            sourceUrl: p.avatarUrl || '',
+            key: `avatars/${p.handle}.jpg`,
+            existingUrl: liveCreatorsMap.get(p.handle.toLowerCase())?.avatar_url ?? null,
+          })),
+          { ...deps?.r2Options, batchSize: 6, mirrorFn: mirrorImg }
+        )
+          .then(async (avatarMirrored) => {
+            const updates = parsedProfiles
+              .map((p) => ({
+                handle: p.handle,
+                avatar_r2_url: avatarMirrored.get(p.handle) || null,
+              }))
+              .filter((u) => Boolean(u.avatar_r2_url));
+            if (updates.length > 0) {
+              await safeMergeUpsertCreators(supabase, updates, { nowIso }).catch(() => undefined);
+            }
+          })
+          .catch(() => undefined);
+      }
+    } catch {
+      // Non-fatal: continue advancing waterfall
+    }
+  };
+
+  let audioSeedHandled = false;
+  let exhaustedAllLanes = false;
+  let safetyIterations = 0;
+
+  while (
+    creditsUsed < maxApiCalls &&
+    discoveredParsedReels.size < TARGET_NEW_LIVE_REELS &&
+    !exhaustedAllLanes &&
+    safetyIterations < 14
+  ) {
+    safetyIterations += 1;
+
+    if (parsedIntent.intent === 'audio' && parsedIntent.audioId && !audioSeedHandled) {
+      audioSeedHandled = true;
+      creditsUsed += 1;
+      try {
+        const audioPayload = await fetchScrapeCreatorsJson(
+          `/v1/instagram/audio/reels?audio_id=${encodeURIComponent(parsedIntent.audioId)}&cache_max_age=7d`,
+          deps
+        );
+        rawAudioHarvestItems.push(...extractRawItemsFromScrapeCreatorsPayload(audioPayload));
+        addParsedReels(parseScrapeCreatorsUserReelsPayload(audioPayload, '', { strictVideoOnly: true }));
+      } catch {
+        // Continue to remaining lanes
+      }
+      laneState.lane = (laneState.creator_queue?.length ?? 0) > 0 ? 'creator_snowball' : 'popular';
+      continue;
+    }
+
+    if (laneState.lane === 'popular') {
+      const cursorQuery = laneState.popular_cursor
+        ? `&cursor=${encodeURIComponent(laneState.popular_cursor)}`
+        : '';
+      const path = `/v1/instagram/search/popular?query=${encodeURIComponent(cleanQuery)}&cache_max_age=7d${cursorQuery}`;
+      creditsUsed += 1;
+      try {
+        const popularPayload = await fetchScrapeCreatorsJson(path, deps);
+        rawAudioHarvestItems.push(...extractRawItemsFromScrapeCreatorsPayload(popularPayload));
+        const pop = parseScrapeCreatorsPopularSearchPayload(popularPayload);
+        const fallback = parseScrapeCreatorsUserReelsPayload(popularPayload, '', {
+          strictVideoOnly: true,
+        });
+        mergeSuggestedTerms(pop.suggestedTerms);
+        enqueueCreators([
+          ...pop.creatorCandidates.map((c) => c.handle),
+          ...pop.zeroViewCreators.map((c) => c.handle),
+        ]);
+        const beforeCount = discoveredParsedReels.size;
+        addParsedReels([...pop.reels, ...fallback]);
+        const addedThisCall = discoveredParsedReels.size - beforeCount;
+
+        if (pop.cursor && pop.cursor !== laneState.popular_cursor && addedThisCall > 0) {
+          laneState.popular_cursor = pop.cursor;
+        } else {
+          laneState.popular_cursor = null;
+          laneState.lane = 'reels_search';
+        }
+      } catch {
+        laneState.popular_cursor = null;
+        laneState.lane = 'reels_search';
+      }
+      continue;
+    }
+
+    if (laneState.lane === 'reels_search') {
+      const rawPage = laneState.reels_page ?? 1;
+      if (rawPage > 11) {
+        laneState.lane = 'hashtag';
+        continue;
+      }
+      const safePage = clampScrapeCreatorsPageOrCursor(rawPage, 1);
+      creditsUsed += 1;
+      try {
         const searchPayload = await fetchScrapeCreatorsJson(
-          `/v2/instagram/reels/search?query=${encodeURIComponent(parsedIntent.normalizedQuery)}&page=1&cache_max_age=7d`,
+          `/v2/instagram/reels/search?query=${encodeURIComponent(cleanQuery)}&page=${safePage}&cache_max_age=7d`,
           deps
         );
         rawAudioHarvestItems.push(...extractRawItemsFromScrapeCreatorsPayload(searchPayload));
-        addParsedReels(
-          parseScrapeCreatorsUserReelsPayload(searchPayload, '', { strictVideoOnly: true })
-        );
+        const parsed = parseScrapeCreatorsUserReelsPayload(searchPayload, '', {
+          strictVideoOnly: true,
+        });
+        const popMeta = parseScrapeCreatorsPopularSearchPayload(searchPayload);
+        mergeSuggestedTerms(popMeta.suggestedTerms);
+        enqueueCreators([
+          ...popMeta.creatorCandidates.map((c) => c.handle),
+          ...popMeta.zeroViewCreators.map((c) => c.handle),
+        ]);
+        const beforeCount = discoveredParsedReels.size;
+        addParsedReels(parsed);
+        const addedThisCall = discoveredParsedReels.size - beforeCount;
+
+        laneState.reels_page = safePage + 1;
+        if (parsed.length === 0 || addedThisCall === 0 || laneState.reels_page > 11) {
+          laneState.lane = 'hashtag';
+        }
+      } catch {
+        laneState.reels_page = safePage + 1;
+        laneState.lane = 'hashtag';
       }
-    } else if (livePage >= 2 && livePage <= 11 && creditsUsed < maxApiCalls) {
+      continue;
+    }
+
+    if (laneState.lane === 'hashtag') {
+      const rawTagPage = laneState.hashtag_page ?? 1;
+      const tagSlug = normalizeHashtagTerm(parsedIntent.hashtag || cleanQuery);
+      if (!tagSlug || rawTagPage > 11) {
+        laneState.lane = 'creator_snowball';
+        continue;
+      }
+      const safeTagPage = clampScrapeCreatorsPageOrCursor(rawTagPage, 1);
       creditsUsed += 1;
-      const searchPayload = await fetchScrapeCreatorsJson(
-        `/v2/instagram/reels/search?query=${encodeURIComponent(parsedIntent.normalizedQuery)}&page=${livePage}&cache_max_age=7d`,
+      try {
+        const tagPayload = await fetchScrapeCreatorsJson(
+          `/v1/instagram/search/hashtag?hashtag=${encodeURIComponent(tagSlug)}&media_type=reels&page=${safeTagPage}&cache_max_age=7d`,
+          deps
+        );
+        rawAudioHarvestItems.push(...extractRawItemsFromScrapeCreatorsPayload(tagPayload));
+        const pop = parseScrapeCreatorsPopularSearchPayload(tagPayload);
+        const fallback = parseScrapeCreatorsUserReelsPayload(tagPayload, '', {
+          strictVideoOnly: true,
+        });
+        mergeSuggestedTerms(pop.suggestedTerms);
+        enqueueCreators([
+          ...pop.creatorCandidates.map((c) => c.handle),
+          ...pop.zeroViewCreators.map((c) => c.handle),
+        ]);
+        const beforeCount = discoveredParsedReels.size;
+        addParsedReels([...pop.reels, ...fallback]);
+        const addedThisCall = discoveredParsedReels.size - beforeCount;
+
+        laneState.hashtag_page = safeTagPage + 1;
+        if (
+          (pop.reels.length === 0 && fallback.length === 0) ||
+          addedThisCall === 0 ||
+          laneState.hashtag_page > 11
+        ) {
+          laneState.lane = 'creator_snowball';
+        }
+      } catch {
+        laneState.hashtag_page = safeTagPage + 1;
+        laneState.lane = 'creator_snowball';
+      }
+      continue;
+    }
+
+    if (laneState.lane === 'creator_snowball') {
+      if (parsedIntent.intent === 'creator' && parsedIntent.handle) {
+        enqueueCreators([parsedIntent.handle]);
+      }
+      const queueBefore = laneState.creator_queue || [];
+      if (queueBefore.length < 3 && !laneState.profiles_fetched) {
+        await fetchProfilesAndPopulateQueue();
+        if (creditsUsed >= maxApiCalls) break;
+      }
+
+      const queue = laneState.creator_queue || [];
+      const cIdx = laneState.creator_index ?? 0;
+      const currentHandle = queue[cIdx];
+      if (!currentHandle) {
+        laneState.creator_cursor = null;
+        laneState.lane = 'suggested_terms';
+        continue;
+      }
+
+      const cCursorParam = laneState.creator_cursor
+        ? `&cursor=${encodeURIComponent(laneState.creator_cursor)}`
+        : '';
+      creditsUsed += 1;
+      try {
+        const userReelsPayload = await fetchScrapeCreatorsJson(
+          `/v1/instagram/user/reels?handle=${encodeURIComponent(currentHandle)}&cache_max_age=7d${cCursorParam}`,
+          deps
+        );
+        rawAudioHarvestItems.push(...extractRawItemsFromScrapeCreatorsPayload(userReelsPayload));
+        const parsed = parseScrapeCreatorsUserReelsPayload(userReelsPayload, currentHandle);
+        addParsedReels(parsed);
+
+        const nextMaxId = extractScrapeCreatorsNextMaxId(userReelsPayload);
+        if (nextMaxId && nextMaxId !== laneState.creator_cursor && parsed.length > 0) {
+          laneState.creator_cursor = nextMaxId;
+        } else {
+          laneState.creator_cursor = null;
+          laneState.creator_index = cIdx + 1;
+          if (laneState.creator_index >= queue.length) {
+            laneState.lane = 'suggested_terms';
+          }
+        }
+      } catch {
+        laneState.creator_cursor = null;
+        laneState.creator_index = cIdx + 1;
+        if (laneState.creator_index >= queue.length) {
+          laneState.lane = 'suggested_terms';
+        }
+      }
+      continue;
+    }
+
+    // Lane 5: suggested_terms (Instagram suggested_terms + fallback query expansions)
+    const expandedTerms = buildFallbackSuggestedTerms(cleanQuery, laneState.suggested_terms || []);
+    laneState.suggested_terms = expandedTerms;
+    const sIdx = laneState.suggested_index ?? 0;
+    if (sIdx >= expandedTerms.length) {
+      exhaustedAllLanes = true;
+      break;
+    }
+    const nextTerm = expandedTerms[sIdx];
+    laneState.popular_cursor = null;
+    laneState.reels_page = 1;
+    laneState.suggested_index = sIdx + 1;
+
+    creditsUsed += 1;
+    let foundOnTerm = 0;
+    try {
+      const expPopPayload = await fetchScrapeCreatorsJson(
+        `/v1/instagram/search/popular?query=${encodeURIComponent(nextTerm)}&cache_max_age=7d`,
         deps
       );
-      rawAudioHarvestItems.push(...extractRawItemsFromScrapeCreatorsPayload(searchPayload));
-      addParsedReels(
-        parseScrapeCreatorsUserReelsPayload(searchPayload, '', { strictVideoOnly: true })
-      );
+      rawAudioHarvestItems.push(...extractRawItemsFromScrapeCreatorsPayload(expPopPayload));
+      const pop = parseScrapeCreatorsPopularSearchPayload(expPopPayload);
+      const fallback = parseScrapeCreatorsUserReelsPayload(expPopPayload, '', {
+        strictVideoOnly: true,
+      });
+      mergeSuggestedTerms(pop.suggestedTerms);
+      enqueueCreators([
+        ...pop.creatorCandidates.map((c) => c.handle),
+        ...pop.zeroViewCreators.map((c) => c.handle),
+      ]);
+      const beforeCount = discoveredParsedReels.size;
+      addParsedReels([...pop.reels, ...fallback]);
+      foundOnTerm = discoveredParsedReels.size - beforeCount;
+    } catch {
+      // Fallback to reels_search on expanded term below
+    }
+
+    if (foundOnTerm < 4 && creditsUsed < maxApiCalls && discoveredParsedReels.size < TARGET_NEW_LIVE_REELS) {
+      creditsUsed += 1;
+      try {
+        const expSearchPayload = await fetchScrapeCreatorsJson(
+          `/v2/instagram/reels/search?query=${encodeURIComponent(nextTerm)}&page=1&cache_max_age=7d`,
+          deps
+        );
+        rawAudioHarvestItems.push(...extractRawItemsFromScrapeCreatorsPayload(expSearchPayload));
+        addParsedReels(
+          parseScrapeCreatorsUserReelsPayload(expSearchPayload, '', { strictVideoOnly: true })
+        );
+      } catch {
+        // Continue to next expanded term
+      }
     }
   }
 
+  // Ensure suggested_terms includes fallback expansions so `has_more` accurately tracks remaining depth
+  laneState.suggested_terms = buildFallbackSuggestedTerms(
+    cleanQuery,
+    laneState.suggested_terms || []
+  );
+
+  // Kick off audio extraction concurrently with bulk DB upsert (bounded wait so requests never hang)
+  const audioPromise =
+    rawAudioHarvestItems.length > 0
+      ? extractAndUpsertAudioToSupabase(
+          supabase,
+          rawAudioHarvestItems,
+          [tagKey],
+          false,
+          { nowIso }
+        ).catch(() => undefined)
+      : Promise.resolve();
+
   let liveSavedReels: GlobalReelRow[] = [];
-  let newlyAddedShortcodes: string[] = [];
   const parsedList = Array.from(discoveredParsedReels.values());
   if (parsedList.length > 0) {
-    // Snapshot existing shortcodes before upsert so NEW badges reflect genuinely new DB inserts
-    const incomingCodes = parsedList.map((item) => item.shortcode);
-    const { data: preExistingRaw } = await supabase
-      .from('global_reels')
-      .select('shortcode')
-      .in('shortcode', incomingCodes);
-    const preExistingCodes = new Set(
-      ((preExistingRaw || []) as Array<Pick<GlobalReelRow, 'shortcode'>>).map((r) => r.shortcode)
-    );
-    newlyAddedShortcodes = incomingCodes.filter((code) => !preExistingCodes.has(code));
-
-    const thumbByCode = await mirrorImagesInBatches(
-      parsedList.map((item) => ({
-        id: item.shortcode,
-        sourceUrl: item.thumbSourceUrl,
-        key: `thumbs/${item.shortcode}.jpg`,
-        existingUrl: null,
-      })),
-      { ...deps?.r2Options, batchSize: 6, mirrorFn: mirrorImg }
-    );
-
     for (const item of parsedList) {
       rememberEphemeralMediaUrls(
         item.shortcode,
@@ -7849,9 +8134,8 @@ export async function runUniversalReelSearch(
       );
     }
 
-    const searchTag = parsedIntent.normalizedQuery.toLowerCase();
     // ZERO BRAND DNA CONTAMINATION: Pass NO priorityNicheKey and NO niche_tags!
-    // Append normalized search tag into `search_tags` only.
+    // Bulk upsert immediately (never block HTTP response on R2 thumbnail downloads).
     liveSavedReels = (
       await safeMergeUpsertReels(
         supabase,
@@ -7861,7 +8145,6 @@ export async function runUniversalReelSearch(
           creator_handle: item.creatorHandle,
           title: item.title,
           caption: item.caption || null,
-          thumb_r2_url: thumbByCode.get(item.shortcode) ?? null,
           views: item.views,
           likes: item.likes,
           comments: item.comments,
@@ -7870,93 +8153,104 @@ export async function runUniversalReelSearch(
           source_type: 'niche_trend',
           posted_at: item.postedAt,
           last_stats_refresh_at: nowIso,
-          search_tags: [searchTag],
-          trend_keywords: [searchTag],
+          search_tags: [tagKey],
+          trend_keywords: [tagKey],
           ...(item.audioId ? { audio_id: item.audioId } : {}),
           updated_at: nowIso,
         })),
         { nowIso }
       )
     ).map(formatReelRow);
+
+    // Non-blocking background R2 thumbnail mirroring
+    void mirrorImagesInBatches(
+      parsedList.map((item) => ({
+        id: item.shortcode,
+        sourceUrl: item.thumbSourceUrl,
+        key: `thumbs/${item.shortcode}.jpg`,
+        existingUrl: null,
+      })),
+      { ...deps?.r2Options, batchSize: 6, mirrorFn: mirrorImg }
+    )
+      .then(async (thumbByCode) => {
+        const updates = Array.from(thumbByCode.entries())
+          .filter(([, url]) => Boolean(url))
+          .map(([shortcode, thumb_r2_url]) => ({ shortcode, thumb_r2_url }));
+        if (updates.length > 0) {
+          await safeMergeUpsertReels(supabase, updates, { nowIso }).catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
   }
 
-  if (rawAudioHarvestItems.length > 0) {
-    await extractAndUpsertAudioToSupabase(
-      supabase,
-      rawAudioHarvestItems,
-      [parsedIntent.normalizedQuery.toLowerCase()],
-      false,
-      { nowIso }
-    ).catch(() => undefined);
-  }
+  // Wait up to 150ms for audio extraction so fast/mock DB writes land cleanly without ever hanging
+  await Promise.race([audioPromise, new Promise((resolve) => setTimeout(resolve, 150))]);
 
-  // Merge live + cached matches deduplicated by shortcode (fresh live rows take priority)
-  const mergedMap = new Map<string, GlobalReelRow>();
-  for (const r of liveSavedReels) mergedMap.set(r.shortcode, r);
-  for (const r of localMatches) {
-    if (!mergedMap.has(r.shortcode)) mergedMap.set(r.shortcode, r);
-  }
-
-  const boostCodes =
-    normalizedSort === 'fresh_mix' && offset === 0
-      ? new Set(
-          newlyAddedShortcodes.length > 0
-            ? newlyAddedShortcodes
-            : liveSavedReels.map((r) => r.shortcode)
-        )
-      : undefined;
-
-  const sortedMerged = sortSearchReels({
-    reels: Array.from(mergedMap.values()),
+  // 80–90% Live + 10–20% Local Blend (strictly deduplicated against `excludedSet` and `liveCodes`)
+  const liveCodes = new Set(liveSavedReels.map((r) => r.shortcode));
+  const unseenLocalMatches = sortSearchReels({
+    reels: localMatches.filter((r) => !excludedSet.has(r.shortcode) && !liveCodes.has(r.shortcode)),
     sort: normalizedSort,
     seed,
     impressionsByShortcode: impressionsMap,
     nowMs,
-    boostShortcodes: boostCodes,
   });
 
-  // Stage B infinite scroll (explicitForceLive && offset > 0): return all newly fetched liveSavedReels
-  // sorted by `normalizedSort` so high-view discoveries from page >= 2 are never dropped by slice(offset).
-  let pagedReels: GlobalReelRow[];
-  if (explicitForceLive && offset > 0) {
-    pagedReels = sortSearchReels({
-      reels: liveSavedReels,
-      sort: normalizedSort,
-      seed,
-      impressionsByShortcode: impressionsMap,
-      nowMs,
-      boostShortcodes: normalizedSort === 'fresh_mix' ? new Set(newlyAddedShortcodes) : undefined,
-    }).slice(0, limit);
-  } else {
-    pagedReels = sortedMerged.slice(offset, offset + limit);
-  }
+  const maxLocalFiller = Math.min(4, Math.max(0, Math.floor(limit * 0.2)));
+  const localFillerReels =
+    liveSavedReels.length > 0
+      ? unseenLocalMatches.slice(0, maxLocalFiller)
+      : unseenLocalMatches.slice(0, Math.min(4, limit));
 
-  const totalMatching = sortedMerged.length;
-  const hasMoreLocal = explicitForceLive && offset > 0 ? false : offset + pagedReels.length < totalMatching;
-  const canFetchMoreLive =
-    (parsedIntent.intent === 'topic' || parsedIntent.intent === 'hashtag') &&
-    livePage < 11 &&
-    parsedList.length > 0;
+  const liveAllowance =
+    localFillerReels.length > 0
+      ? Math.max(Math.ceil(limit * 0.8), limit - localFillerReels.length)
+      : limit;
+  const selectedLiveReels = liveSavedReels.slice(0, Math.min(limit, liveAllowance));
+
+  const newlyAddedShortcodes = selectedLiveReels.map((r) => r.shortcode);
+  const combinedRaw = [...selectedLiveReels, ...localFillerReels].slice(0, limit);
+  const sortedBatch = sortSearchReels({
+    reels: combinedRaw,
+    sort: normalizedSort,
+    seed,
+    impressionsByShortcode: impressionsMap,
+    nowMs,
+    boostShortcodes:
+      normalizedSort === 'fresh_mix' ? new Set(newlyAddedShortcodes) : undefined,
+  });
+
+  const hasMoreTermsRemaining =
+    laneState.lane !== 'suggested_terms' ||
+    (laneState.suggested_index ?? 0) < (laneState.suggested_terms?.length ?? 0);
+  const hasMore = !exhaustedAllLanes && hasMoreTermsRemaining;
+
+  const nextLivePage = clampScrapeCreatorsPageOrCursor(laneState.reels_page, livePage + 1);
+  const hasLiveResults = selectedLiveReels.length > 0;
 
   return {
-    mode: 'live',
-    source: 'live_instagram',
+    mode: hasLiveResults ? 'live' : 'local',
+    source: hasLiveResults ? 'live_instagram' : 'local_cache',
     resolved_scope: parsedIntent.intent,
     intent: parsedIntent.intent,
     scopeUsed: parsedIntent.scopeUsed,
-    query: parsedIntent.rawQuery,
-    normalizedQuery: parsedIntent.normalizedQuery,
-    reels: pagedReels,
+    query: cleanQuery,
+    normalizedQuery: cleanQuery,
+    reels: sortedBatch,
     creators: Array.from(liveCreatorsMap.values()).slice(0, 8),
+    live_count: selectedLiveReels.length,
+    local_count: localFillerReels.length,
     cached_count: cachedCount,
     cachedCount,
-    total_matching: totalMatching,
+    total_matching: cachedCount + selectedLiveReels.length,
     offset,
-    has_more_local: hasMoreLocal,
-    can_fetch_more_live: canFetchMoreLive,
-    next_live_page: Math.min(12, livePage + 1),
+    has_more: hasMore,
+    has_more_local: false,
+    can_fetch_more_live: hasMore,
+    next_live_page: nextLivePage,
+    lane_state: laneState,
     newly_added_shortcodes: newlyAddedShortcodes,
-    liveFetched: true,
+    liveFetched: hasLiveResults || creditsUsed > 0,
     creditsUsed,
     telemetry: getScrapeCreatorsTelemetrySnapshot(),
   };

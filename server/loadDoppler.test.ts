@@ -142,3 +142,57 @@ test('parseAndApplyDotEnvFile fills only missing keys and preserves quotes clean
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('testR2WriteHealth retries with Doppler secret on HTTP 401 and self-heals runtime env', async () => {
+  const { testR2WriteHealth } = await import('../src/services/r2Media.ts');
+  const prevUrl = process.env.R2_UPLOAD_WORKER_URL;
+  const prevSecret = process.env.R2_UPLOAD_SECRET;
+  const prevToken = process.env.DOPPLER_TOKEN;
+
+  try {
+    process.env.DOPPLER_TOKEN = 'fake_r2_recovery_token';
+    process.env.R2_UPLOAD_WORKER_URL = 'https://worker.example.com';
+    process.env.R2_UPLOAD_SECRET = 'stale_container_secret';
+
+    await loadDopplerSecrets({
+      dotEnvPath: null,
+      silent: true,
+      fetchFn: (async () =>
+        new Response(
+          JSON.stringify({
+            R2_UPLOAD_WORKER_URL: 'https://worker.example.com',
+            R2_UPLOAD_SECRET: 'fresh_doppler_secret',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch,
+    });
+
+    // Boot preserves existing process.env override without clobbering
+    assert.equal(process.env.R2_UPLOAD_SECRET, 'stale_container_secret');
+
+    const sentSecrets: string[] = [];
+    const health = await testR2WriteHealth({
+      fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        const secret = headers.get('x-upload-secret') || '';
+        sentSecrets.push(secret);
+        if (secret === 'fresh_doppler_secret') {
+          return new Response('ok', { status: 200 });
+        }
+        return new Response('Unauthorized', { status: 401 });
+      }) as typeof fetch,
+    });
+
+    assert.equal(health.r2Ok, true);
+    assert.deepEqual(sentSecrets, ['stale_container_secret', 'fresh_doppler_secret']);
+    assert.equal(process.env.R2_UPLOAD_SECRET, 'fresh_doppler_secret');
+  } finally {
+    if (prevUrl === undefined) delete process.env.R2_UPLOAD_WORKER_URL;
+    else process.env.R2_UPLOAD_WORKER_URL = prevUrl;
+    if (prevSecret === undefined) delete process.env.R2_UPLOAD_SECRET;
+    else process.env.R2_UPLOAD_SECRET = prevSecret;
+    if (prevToken === undefined) delete process.env.DOPPLER_TOKEN;
+    else process.env.DOPPLER_TOKEN = prevToken;
+  }
+});
+

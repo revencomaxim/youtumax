@@ -50,6 +50,7 @@ import {
   type ReelsFeedQueryParams,
   type ReelsFeedSortBy,
   type ReelsFeedTab,
+  type UniversalSearchLaneState,
   type UniversalSearchScope,
 } from '../services/reelsDatabaseService.ts';
 import { normalizeReelInteraction } from '../utils/freshMixUtils.ts';
@@ -356,8 +357,9 @@ export function createReelsFeedRouter() {
 
   /**
    * POST /api/reels/universal-search
-   * Credit-safe Universal Search across any topic, brand, @creator, #hashtag, or audio link.
-   * Queries Supabase global_reels first (0 credits) and supports credit-capped live discovery (<= 2 calls, cache_max_age=7d).
+   * Live-First (80–90% Live / 10–20% DB) 4-Lane Waterfall search across any topic, brand, @creator,
+   * #hashtag, or audio link. Pulls up to 3 ScrapeCreators calls per request (`cache_max_age=7d`),
+   * unless `localOnly: true` (0-credit preview while typing).
    */
   router.post(
     '/api/reels/universal-search',
@@ -380,21 +382,29 @@ export function createReelsFeedRouter() {
         const sort = parseSortBy(body.sort ?? body.sortBy);
         const seed = typeof body.seed === 'string' ? body.seed.trim().slice(0, 80) : undefined;
         const offset = parseOptionalNumber(body.offset, { min: 0, max: 10_000 }) ?? 0;
-        const forceLive = body.force_live === true || body.live === true;
         const localOnly = body.localOnly === true || body.previewOnly === true;
-        const allowAutoLive =
-          !localOnly &&
-          !forceLive &&
-          offset === 0 &&
-          (body.force_live !== false || body.allow_auto_live === true);
+        const explicitDisableLive = body.force_live === false || body.live === false;
+        const liveFirst = !localOnly && !explicitDisableLive;
+        const forceLive = body.force_live === true || body.live === true || liveFirst;
+        const allowAutoLive = !localOnly && !explicitDisableLive;
         const minViews = parseOptionalNumber(body.min_views ?? body.minViews, {
           min: 0,
           max: 10_000_000_000,
         });
-        const limit = parseOptionalNumber(body.limit, { min: 1, max: 48 });
+        const limit = parseOptionalNumber(body.limit, { min: 1, max: 48 }) ?? 20;
         const livePage = parseOptionalNumber(body.live_page ?? body.cursor, { min: 1, max: 11 });
         const cursor =
           typeof body.cursor === 'number' || typeof body.cursor === 'string' ? body.cursor : undefined;
+        const excludeShortcodes = Array.isArray(body.exclude_shortcodes)
+          ? body.exclude_shortcodes
+              .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+              .map((c) => c.trim().slice(0, 48))
+              .slice(0, 500)
+          : undefined;
+        const laneState =
+          body.lane_state && typeof body.lane_state === 'object'
+            ? (body.lane_state as UniversalSearchLaneState)
+            : undefined;
 
         const result = await runUniversalReelSearch({
           userId,
@@ -403,14 +413,17 @@ export function createReelsFeedRouter() {
           sort,
           seed,
           offset,
-          live: forceLive,
-          forceLive,
+          live: explicitDisableLive ? false : forceLive,
+          forceLive: explicitDisableLive ? false : forceLive,
+          liveFirst,
           localOnly,
           autoLiveIfUnder8: allowAutoLive,
           minViews,
           livePage,
           cursor,
           limit,
+          excludeShortcodes,
+          laneState,
         });
         return res.json(result);
       } catch (err) {

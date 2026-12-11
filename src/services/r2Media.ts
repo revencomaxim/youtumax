@@ -9,6 +9,7 @@ import {
   safeFetchPublicUrl,
   type DnsLookupFn,
 } from '../utils/ssrfGuard.ts';
+import { getDopplerSecret } from '../../server/loadDoppler.ts';
 
 export const DEFAULT_R2_ACCOUNT_ID = 'f7ea1a1d1f90846ec8694cb774477560';
 export const DEFAULT_R2_PUBLIC_BASE_URL =
@@ -264,41 +265,86 @@ async function uploadBufferViaR2Worker(params: {
   cacheControl?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  allowDopplerFallback?: boolean;
+  dopplerSecretOverride?: string;
+  dopplerUrlOverride?: string;
 }): Promise<{ ok: boolean; status: number; error: string | null }> {
-  const targetUrl = buildR2WorkerUploadUrl(params.workerBaseUrl, params.key);
   const fetchFn = params.fetchImpl ?? fetch;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 30_000);
-  try {
-    const response = await fetchFn(targetUrl, {
-      method: 'PUT',
-      headers: {
-        'x-upload-secret': params.uploadSecret,
-        'content-type': params.contentType,
-        'cache-control': params.cacheControl || IMMUTABLE_CACHE_CONTROL,
-      },
-      body: new Uint8Array(params.body),
-      signal: controller.signal,
-    });
-    if (response.status === 200 || response.ok) {
-      return { ok: true, status: response.status, error: null };
+  const timeoutMs = params.timeoutMs ?? 30_000;
+
+  const sendPut = async (baseUrl: string, secret: string) => {
+    const targetUrl = buildR2WorkerUploadUrl(baseUrl, params.key);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetchFn(targetUrl, {
+        method: 'PUT',
+        headers: {
+          'x-upload-secret': secret,
+          'content-type': params.contentType,
+          'cache-control': params.cacheControl || IMMUTABLE_CACHE_CONTROL,
+        },
+        body: new Uint8Array(params.body),
+        signal: controller.signal,
+      });
+      if (response.status === 200 || response.ok) {
+        return { ok: true as const, status: response.status, error: null };
+      }
+      const errText = (await response.text().catch(() => '')).trim().slice(0, 220);
+      return {
+        ok: false as const,
+        status: response.status,
+        error: `Worker R2 upload returned HTTP ${response.status}${errText ? `: ${errText}` : ''}`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || 'Worker upload failed');
+      return {
+        ok: false as const,
+        status: 0,
+        error: `Worker R2 upload failed: ${msg}`,
+      };
+    } finally {
+      clearTimeout(timer);
     }
-    const errText = (await response.text().catch(() => '')).trim().slice(0, 220);
-    return {
-      ok: false,
-      status: response.status,
-      error: `Worker R2 upload returned HTTP ${response.status}${errText ? `: ${errText}` : ''}`,
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err || 'Worker upload failed');
-    return {
-      ok: false,
-      status: 0,
-      error: `Worker R2 upload failed: ${msg}`,
-    };
-  } finally {
-    clearTimeout(timer);
+  };
+
+  const firstAttempt = await sendPut(params.workerBaseUrl, params.uploadSecret);
+  if (firstAttempt.ok || firstAttempt.status !== 401) {
+    return firstAttempt;
   }
+
+  if (params.allowDopplerFallback) {
+    const dopplerSecret = (
+      params.dopplerSecretOverride ?? getDopplerSecret('R2_UPLOAD_SECRET') ?? ''
+    ).trim();
+    const dopplerUrl = (
+      params.dopplerUrlOverride ?? getDopplerSecret('R2_UPLOAD_WORKER_URL') ?? ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    const currentUrl = params.workerBaseUrl.trim().replace(/\/+$/, '');
+    const hasDifferentSecret = Boolean(dopplerSecret && dopplerSecret !== params.uploadSecret);
+    const hasDifferentUrl = Boolean(dopplerUrl && dopplerUrl !== currentUrl);
+
+    if (hasDifferentSecret || hasDifferentUrl) {
+      const retryUrl = dopplerUrl || params.workerBaseUrl;
+      const retrySecret = dopplerSecret || params.uploadSecret;
+      const retryAttempt = await sendPut(retryUrl, retrySecret);
+      if (retryAttempt.ok) {
+        if (!params.dopplerSecretOverride && dopplerSecret) {
+          process.env.R2_UPLOAD_SECRET = dopplerSecret;
+        }
+        if (!params.dopplerUrlOverride && dopplerUrl) {
+          process.env.R2_UPLOAD_WORKER_URL = dopplerUrl;
+        }
+        console.info('[R2] Refreshed R2 Worker credentials from Doppler after HTTP 401.');
+        return retryAttempt;
+      }
+      return retryAttempt;
+    }
+  }
+
+  return firstAttempt;
 }
 
 /**
@@ -328,6 +374,7 @@ export async function testR2WriteHealth(options?: {
       cacheControl: IMMUTABLE_CACHE_CONTROL,
       fetchImpl: options?.fetchImpl,
       timeoutMs: 12_000,
+      allowDopplerFallback: !options?.env || options.env === process.env,
     });
     if (!res.ok) {
       console.warn('[R2Health] Worker PUT health/ping.txt failed:', {
@@ -659,6 +706,7 @@ export async function mirrorImageToR2(
       cacheControl: IMMUTABLE_CACHE_CONTROL,
       fetchImpl: options?.fetchImpl,
       timeoutMs: IMAGE_FETCH_TIMEOUT_MS,
+      allowDopplerFallback: !options?.env || options.env === process.env,
     });
     if (!workerRes.ok) {
       console.warn(`[R2Mirror] Worker image PUT failed for ${safeKey}:`, workerRes.error);
@@ -839,6 +887,7 @@ export async function mirrorVideoToR2(
       cacheControl: IMMUTABLE_CACHE_CONTROL,
       fetchImpl: options?.fetchImpl,
       timeoutMs: VIDEO_FETCH_TIMEOUT_MS,
+      allowDopplerFallback: !options?.env || options.env === process.env,
     });
 
     if (!workerRes.ok) {
